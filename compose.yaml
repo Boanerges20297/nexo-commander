@@ -1,22 +1,27 @@
 name: nexo-gateway
-
 services:
   gateway:
     container_name: nexo-gateway
-    image: nexo-gateway:0.1.0
+    image: nexo-gateway:0.2.0
     build:
       context: .
       dockerfile: gateway/Dockerfile
+    environment:
+      NEXO_MODE: ${NEXO_MODE:-local-only}
+      NEXO_PUBLIC_BASE_URL: ${NEXO_PUBLIC_BASE_URL:-}
+      NEXO_GITHUB_CLIENT_ID: ${NEXO_GITHUB_CLIENT_ID:-}
+      NEXO_ALLOWED_GITHUB_ID: ${NEXO_ALLOWED_GITHUB_ID:-}
+      NEXO_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_oauth
     ports:
       - "127.0.0.1:18765:8000"
     restart: unless-stopped
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
+    volumes:
+      - nexo_oauth_state:/home/nexo/.fastmcp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     pids_limit: 64
     mem_limit: 384m
     healthcheck:
@@ -24,4 +29,6 @@ services:
       interval: 20s
       timeout: 4s
       retries: 3
-      start_period: 25s
+      start_period: 30s
+volumes:
+  nexo_oauth_state:

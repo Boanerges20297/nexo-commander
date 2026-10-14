@@ -1,0 +1,10 @@
+# Only activate after DNS, TLS and GitHub OAuth client have been configured.
+services:
+  gateway:
+    environment:
+      NEXO_MODE: oauth
+    secrets:
+      - github_oauth
+secrets:
+  github_oauth:
+    file: /etc/nexo/oauth_client_secret

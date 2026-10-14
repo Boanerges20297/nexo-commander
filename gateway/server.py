@@ -1,52 +1,35 @@
-"""NEXO Gateway: MCP minimo e isolado (etapa 0).
-
-ATENCAO: nao possui autenticacao. Bind externo proibido pela configuracao Compose.
-"""
+"""NEXO Gateway: explicit local-only or GitHub OAuth mode."""
+import os
 from datetime import datetime, timezone
-
-from mcp.server import MCPServer
+from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-VERSION = "0.1.0"
-mcp = MCPServer(
-    "NEXO Commander",
-    description="Gateway privado para maquinas autorizadas: etapa 0 de integracao.",
-    version=VERSION,
-)
-
+VERSION = "0.2.0"
+MODE = os.environ.get("NEXO_MODE", "")
+if MODE not in ("local-only", "oauth"):
+    raise RuntimeError("NEXO_MODE must be explicitly local-only or oauth")
+if MODE == "oauth":
+    from auth import build_auth
+    mcp = FastMCP(name="NEXO Commander", auth=build_auth())
+else:
+    mcp = FastMCP(name="NEXO Commander")
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_request: Request) -> JSONResponse:
-    """Liveness sem dados sensiveis."""
-    return JSONResponse({"status": "ok", "service": "nexo-gateway", "version": VERSION})
-
+    return JSONResponse({"status": "ok", "service": "nexo-gateway", "version": VERSION, "mode": MODE})
 
 @mcp.tool()
 def ping() -> dict[str, str]:
-    """Verifica se o gateway MCP esta atendendo."""
-    return {
-        "status": "pong",
-        "service": "nexo-gateway",
-        "version": VERSION,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-    }
-
+    """Verifica a conectividade com o Gateway NEXO."""
+    return {"status": "pong", "service": "nexo-gateway", "version": VERSION,
+            "utc": datetime.now(timezone.utc).isoformat()}
 
 @mcp.tool()
 def list_devices() -> dict[str, object]:
-    """Lista agentes NEXO cadastrados. Nenhum agente e suportado na etapa 0."""
-    return {
-        "devices": [],
-        "message": "Nenhum agente NEXO cadastrado; suporte a agentes sera adicionado apos autenticacao.",
-    }
-
+    """Lista as maquinas NEXO cadastradas (nenhuma nesta etapa)."""
+    return {"devices": [], "message": "Aguardando instalacao de agentes NEXO"}
 
 if __name__ == "__main__":
-    mcp.run(
-        transport="streamable-http",
-        host="0.0.0.0",
-        port=8000,
-        json_response=True,
-        stateless_http=True,
-    )
+    mcp.run(transport="http", host="0.0.0.0", port=8000,
+            stateless_http=True, json_response=True)
