@@ -1,0 +1,12 @@
+# OPTIONAL: activate ONLY TOGETHER WITH compose.oauth.yaml, once OAuth and DNS are working.
+# The existing Traefik uses Docker discovery, websecure (:443) and LetsEncrypt.
+# No Traefik or Neuro Diagnosis containers are changed by this overlay.
+services:
+  gateway:
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.nexo-mcp.rule: "Host(`nexo.neuro-diagnosis.tech`)"
+      traefik.http.routers.nexo-mcp.entrypoints: "websecure"
+      traefik.http.routers.nexo-mcp.tls.certresolver: "letsencrypt"
+      traefik.http.routers.nexo-mcp.service: "nexo-mcp"
+      traefik.http.services.nexo-mcp.loadbalancer.server.port: "8000"
