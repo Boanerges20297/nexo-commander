@@ -1,44 +1,48 @@
 # NEXO Commander
 
-Gateway MCP privado, desenvolvido em Python, para maquinas autorizadas do proprietario.
+Gateway MCP em Python com container Docker independente para equipamentos autorizados.
 
-## V0.2 — Preparacao OAuth
-- Container dedicado `nexo-gateway`; acesso somente na VPS: `127.0.0.1:18765`.
-- MCP streamable HTTP `/mcp`; saude em `/health`.
-- Ferramentas por enquanto: `ping` e `list_devices` (sem agentes).
-- Dois modos explicitos: `local-only` (sem autenticacao, SEM acesso externo), `oauth` (GitHub OAuth 2.1 via FastMCP).
-- O modo OAuth rejeita configuracoes incompletas; valida exclusivamente o ID GitHub autorizado.
-- NENHUM proxy publico, Traefik ou DNS foi configurado nesta fase.
-- Sem CI/CD automatico. Deploy manual e auditado.
+## Estado atual: v0.2 (PRIVADO)
+- Container **nexo-gateway** saudavel na VPS. MCP: `/mcp`; liveness: `/health`.
+- Disponivel **somente** em `127.0.0.1:18765`; modo `local-only` sem autenticacao, NAO usar na internet.
+- Ferramentas nesta etapa: `ping` e `list_devices` (ainda sem agentes).
+- Codigo de GitHub OAuth preparado e testado com verificacao do ID numerico do proprietario.
+- **Publicacao HTTPS ainda NAO ativada.** A camada externa nao faz parte do deploy normal.
+- Sem GitHub Actions, Codex ou deploy automatico.
 
-## Rodar em modo local, sem exposicao externa
+## Dominio oficial escolhido: Hostinger
+Vamos usar `nexo.neuro-diagnosis.tech`, aproveitando o DNS Hostinger do dominio `neuro-diagnosis.tech`, a mesma VPS e seu Traefik/Let's Encrypt existente. Os containers do Neuro Diagnosis nao sao alterados.
 
+1. No painel de DNS da Hostinger, criar registro **A**: nome `nexo`, destino `76.13.121.172` (TTL padrao ou 300). Conferir `dig +short A nexo.neuro-diagnosis.tech`.
+2. No GitHub: **Settings > Developer settings > OAuth Apps > New OAuth App**. Application name: `NEXO Commander`; Homepage URL: `https://nexo.neuro-diagnosis.tech`; Authorization callback URL: `https://nexo.neuro-diagnosis.tech/auth/callback`. Criar o app e guardar Client ID/Secret.
+3. **Jamais compartilhar o Client Secret pelo chat ou commitar no repositorio.** Gravar no host em `/etc/nexo/oauth_client_secret` (arquivo restrito ao root e GID 10001, `0640`, para o processo nao-root dentro do container). Usar `chown root:10001` e `chmod 0640`.
+4. No host, guardar `/etc/nexo/oauth.env` (root 0600) com:
+   - `NEXO_PUBLIC_BASE_URL=https://nexo.neuro-diagnosis.tech`
+   - `NEXO_GITHUB_CLIENT_ID=<client id>`
+   - `NEXO_ALLOWED_GITHUB_ID=<id numerico da unica conta GitHub autorizada>`
+5. **Primeiro ativar OAuth SEM HTTPS publico** e testar que uma chamada MCP anonima falha. Executar dentro de `/opt/nexo-commander`:
+   ```bash
+   docker compose --env-file /etc/nexo/oauth.env -f compose.yaml -f compose.oauth.yaml -p nexo-gateway up -d --no-deps
+   docker compose --env-file /etc/nexo/oauth.env -f compose.yaml -f compose.oauth.yaml -p nexo-gateway ps
+   ```
+   Checar logs, `/health` e `401 Unauthorized` numa chamada anonima a `/mcp` (POST JSON-RPC initialize). Se nao rejeitar acesso, NAO prosseguir.
+6. Somente com autenticacao validada, habilitar **a camada HTTPS opt-in**:
+   ```bash
+   docker compose --env-file /etc/nexo/oauth.env -f compose.yaml -f compose.oauth.yaml -f compose.https.yaml -p nexo-gateway up -d --no-deps
+   ```
+   Confirmar certificado Let's Encrypt valido, descoberta OAuth publica, login do proprietario e negacao de outras contas. Se houver falha, retirar a camada HTTPS e manter somente o container local.
+
+**Cuidado**: Compose precisa dos tres arquivos ao executar novos `up` depois da ativacao; omitir overlays em operacoes de atualizacao remove suas configuracoes.
+
+## Testes locais antes de OAuth
 ```bash
 cd /opt/nexo-commander
-docker compose -p nexo-gateway up -d --build
+docker compose -p nexo-gateway up -d --build --no-deps
+python3 tests/smoke_http.py
 curl --fail http://127.0.0.1:18765/health
-python3 tests/smoke_http.py
 ```
 
-## Preparar OAuth (NAO ativar ate validar HTTPS)
-1. Criar registro DNS A para `nexo.somosoenigma.com.br` apontando ao IP da VPS (apos aprovacao).
-2. Criar GitHub OAuth App (https://github.com/settings/developers) com callback `https://nexo.somosoenigma.com.br/auth/callback`, permissao `read:user`.
-3. Gravar o **Client Secret somente na VPS** em `/etc/nexo/oauth_client_secret`, permissoes 600 root; NUNCA commitar.
-4. Informar as variaveis no ambiente seguro de deploy:
-    - `NEXO_MODE=oauth`
-    - `NEXO_PUBLIC_BASE_URL=https://nexo.somosoenigma.com.br`
-    - `NEXO_GITHUB_CLIENT_ID=<public ID>`
-    - `NEXO_ALLOWED_GITHUB_ID=<numeric GitHub account ID>`
-5. Ativar `compose.oauth.yaml` somente depois de verificar a autenticacao.
-6. Ligar Traefik HTTPS exclusivamente quando checagens 401, OAuth discovery e login funcionarem.
+O servidor OAuth foi preparado usando o FastMCP e verifica a identidade exclusivamente pelo GitHub ID; o login nao da acesso a repositorios via GitHub MCP nem substitui as regras por maquina e diretorio dos futuros agentes.
 
-O provedor OAuth usa GitHub so para identidade; nao usa GitHub como executor de codigo. Apenas o login autorizado pode receber acesso.
-
-## Validações
-```bash
-python3 tests/smoke_http.py
-docker compose -p nexo-gateway ps
-```
-
-## Politica
-NUNCA expor o modo `local-only` ao publico. O Gateway nao tem ainda agente Windows nem acesso a shell.
+## Regra de seguranca
+Nenhum acesso a terminal, arquivos, Git ou maquinas foi publicado. Integracao no ChatGPT normal (sem Work/Codex) e consumo de franquia **ainda precisam ser demonstrados por teste real**. A publicacao so pode ocorrer apos validar autenticação e TLS.
