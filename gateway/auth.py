@@ -44,7 +44,7 @@ def build_auth():
         token_verifier=OwnerOnlyGithubVerifier(allowed_id),
         base_url=base_url,
         redirect_path="/auth/callback",
-        required_scopes=["read:user"],
+        valid_scopes=["read:user"],
         forward_resource=False,
         require_authorization_consent=True,
         enable_cimd=True,
