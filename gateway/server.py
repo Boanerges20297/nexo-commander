@@ -54,7 +54,7 @@ async def read_file(path: str, device_id: str = "", start_line: int = 1) -> dict
 
 @mcp.tool()
 async def write_file(path: str, content: str, expected_sha256: str,
-                     device_id: str = "") -> dict[str, object]:
+                     device_id: str = "", task_id: str = "", approval_token: str = "") -> dict[str, object]:
     """Cria ou substitui arquivo UTF-8 SOMENTE em Desktop/Projetos (ate 64 KB).
 
     Para criar, use expected_sha256='NEW'. Para substituir, informe o hash
@@ -63,11 +63,11 @@ async def write_file(path: str, content: str, expected_sha256: str,
     """
     from file_jobs import queue_and_wait
     return await asyncio.to_thread(queue_and_wait,"write_text",path,device_id,
-                                   content=content,expected_sha256=expected_sha256)
+                                   content=content,expected_sha256=expected_sha256,task_id=task_id,approval_token=approval_token)
 
 @mcp.tool()
 async def patch_file(path: str, find: str, replace: str, expected_sha256: str,
-                     device_id: str = "") -> dict[str, object]:
+                     device_id: str = "", task_id: str = "", approval_token: str = "") -> dict[str, object]:
     """Substitui trecho exato uma unica vez em Desktop/Projetos, com backup.
 
     Confere SHA-256 antes de gravar. Use para arquivos ate 1 MB; nao executa
@@ -75,7 +75,7 @@ async def patch_file(path: str, find: str, replace: str, expected_sha256: str,
     """
     from file_jobs import queue_and_wait
     return await asyncio.to_thread(queue_and_wait,"patch_text",path,device_id,
-                                   find=find,replace=replace,expected_sha256=expected_sha256)
+                                   find=find,replace=replace,expected_sha256=expected_sha256,task_id=task_id,approval_token=approval_token)
 
 @mcp.tool()
 async def search_files(query: str, path: str = "", limit: int = 30,
@@ -95,7 +95,7 @@ async def search_files(query: str, path: str = "", limit: int = 30,
 
 @mcp.tool()
 async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int = 10,
-                      device_id: str = "") -> dict[str, object]:
+                      device_id: str = "", task_id: str = "", approval_token: str = "") -> dict[str, object]:
     """Run a short process on an authenticated Windows agent.
 
     Requires NEXO 0.4 and a temporary local 'nexo control on' grant.
@@ -106,7 +106,7 @@ async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int =
     from file_jobs import queue_and_wait
     return await asyncio.to_thread(
         queue_and_wait,"run_process","",device_id,
-        argv=argv,workdir=workdir,timeout_seconds=timeout_seconds
+        argv=argv,workdir=workdir,timeout_seconds=timeout_seconds,task_id=task_id,approval_token=approval_token
     )
 
 
