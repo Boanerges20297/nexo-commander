@@ -1,6 +1,6 @@
-"""Private agent control-plane: VPN-only enrollment and heartbeat.
+"""Private agent control-plane: VPN-only enrollment, heartbeat and read-only jobs.
 
-No command execution, file access, or remote-control endpoints.
+No shell execution, file writes, or remote-control endpoints.
 MUST NOT be published through Traefik or bound on the public host.
 """
 import os
@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from device_registry import enroll_once, heartbeat
+from readonly_jobs import claim, complete
 
 OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
 ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
@@ -57,8 +58,47 @@ async def pulse(request: Request):
         return JSONResponse({"error":"unauthorized device"},status_code=401)
     return JSONResponse({"ok":True,"next_heartbeat_seconds":60})
 
+async def next_readonly_job(request: Request):
+    if not _inside_vpn(request):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    device_id=request.query_params.get("device_id","")
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    try:
+        device_id=str(uuid.UUID(device_id))
+    except (ValueError,TypeError):
+        return JSONResponse({"error":"invalid device id"},status_code=400)
+    result=claim(device_id,auth[7:])
+    if result is None:
+        return JSONResponse({"error":"unauthorized device"},status_code=401)
+    return JSONResponse({"job":result or None})
+
+async def complete_readonly_job(request: Request):
+    if not _inside_vpn(request):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    data=await request.body()
+    if len(data)>24000:
+        return JSONResponse({"error":"result too large"},status_code=413)
+    try:
+        import json
+        body=json.loads(data)
+        device_id=str(uuid.UUID(str(body["device_id"])))
+        job_id=str(uuid.UUID(str(body["job_id"])))
+        output=body["result"]
+    except (KeyError,ValueError,TypeError,AttributeError):
+        return JSONResponse({"error":"invalid completion"},status_code=400)
+    if not complete(device_id,auth[7:],job_id,output):
+        return JSONResponse({"error":"unauthorized or expired job"},status_code=404)
+    return JSONResponse({"accepted":True})
+
 app=Starlette(routes=[
     Route("/v1/health",health,methods=["GET"]),
     Route("/v1/enroll",enroll,methods=["POST"]),
     Route("/v1/heartbeat",pulse,methods=["POST"]),
+    Route("/v1/jobs/next",next_readonly_job,methods=["GET"]),
+    Route("/v1/jobs/result",complete_readonly_job,methods=["POST"]),
 ])
