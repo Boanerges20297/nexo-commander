@@ -95,10 +95,24 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         device=pick_device(device_id)
     except ValueError as exc:
         return {"error":str(exc)}
-    # Authorization metadata must never be persisted in device job payloads.
+    # Owner web approval is scoped ONLY to the Linux VPS agent.
+    # Windows file edits use the Windows user's own Desktop/Projetos ACL,
+    # path validation, CAS hashes and backups. No panel approval is required.
+    # Never infer platform from client-submitted arguments.
+    from device_registry import list_devices as registered_devices
+    identity=next((entry for entry in registered_devices() if entry["id"]==device),None)
+    if not identity:
+        return {"error":"Device identity unavailable"}
+    platform=str(identity.get("platform","")).casefold()
+    if platform not in ("linux","windows"):
+        return {"error":"Unsupported device platform"}
     approval_token=kwargs.pop("approval_token",None)
     task_id=kwargs.pop("task_id",None)
-    if operation in ("write_text","patch_text","run_process"):
+    approval_needed=(
+        (platform=="linux" and operation in ("write_text","patch_text","run_process"))
+        or (platform=="windows" and operation=="run_process")
+    )
+    if approval_needed:
         from task_approvals import authorize, active_task
         with db_open() as approval_db:
             if not task_id and not approval_token:
