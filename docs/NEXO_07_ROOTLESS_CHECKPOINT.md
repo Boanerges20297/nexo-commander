@@ -64,3 +64,20 @@ O rollback automático foi **verificado diretamente**: `nexo-linux-agent.service
 - três testes específicos adicionados; **73 testes passam**, e `python3 -m py_compile` sem erro.
 
 **Atenção:** o instalador corrigido **ainda não foi reexecutado** pelo proprietário. Apenas ele deve usar o terminal autorizado da VPS; não executar criação da conta via rotas indiretas quando o Remote Desktop Commander a bloqueia. Recomendação: um único retry `sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --apply`; se falhar, solicitar a nova mensagem de erro detalhada e investigar antes de repetir. O NEXO em produção permanece funcional.
+
+## Produção rootless validada — 15/10/2026, 19:16 UTC
+
+O proprietário executou a segunda tentativa no terminal autorizado da Hostinger e obteve `ROOTLESS DEPLOYED`. Inspeção independente posterior por DC Remote e NEXO:
+
+- `systemctl show`: `nexo-linux-agent.service` **active**, `User=nexo-agent`, `MainPID=3283304`, executável `/opt/nexo-releases/rootless-20261015/scripts/nexo_linux_agent.py`;
+- `id nexo-agent`: **UID 999, GID 987**, apenas grupo `nexo-agent` — **não** está no grupo `docker`;
+- `nexo-readonly-observer.service`: **active**, PID observado `3283214`, código `nexo_readonly_broker.py`; socket `/run/nexo-observer/observer.sock` modo **0660 root:nexo-agent**, diretório `/run/nexo-observer` modo **0750 root:nexo-agent**;
+- `/etc/nexo/linux-agent.json`: **0600 root:root**; `/var/lib/nexo` e `/var/lib/nexo/workspace`: **0700 nexo-agent:nexo-agent**;
+- **Prova pós-migração `--check` executada independentemente:** `Observer probe OK (read-only Docker listing)` e `ROOTLESS VERIFIED: UID 999 no Docker group; credentials protected`;
+- Gateway e agent-hub `nexo-gateway:0.7.0-preview.1` saudáveis; `mcp__NEXO_Commander__ping` retornou versão `0.7.0-preview.1`; dispositivos **bta** e **STI01** online. Notebook pessoal continua offline como antes.
+- Nenhum container do usuário nem peers WireGuard foram reiniciados na migração. Serviço antigo com root ficou disponível no drop-in anterior apenas para rollback.
+- Backups protegidos: `/root/nexo-varlib-pre-rootless-20261015` e a cópia `...-retry`, criados antes da troca. NÃO apagar.
+- Testes em staging: **73 passaram** com broker, credencial systemd e configurações do agente. Execução real do broker confirmada por `--check`. Operações privilegiadas de escrita/restart/removal seguem **desabilitadas**.
+- Caso necessário, rollback supervisionado no terminal: `sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --rollback` com confirmação `NEXO ROLLBACK`.
+
+**Ponto pendente:** execução real de escrita em workspace pela fila NEXO rootless ainda depende de solicitação e aprovação explícita do proprietário, embora o teste automatizado e o proprietário do workspace estejam corretos. Este checkpoint não afirma que já foi validada após a migração.
