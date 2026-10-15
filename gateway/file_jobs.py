@@ -113,7 +113,7 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
                 not all(isinstance(a,str) and 0 < len(a) <= 2000 and "\x00" not in a for a in argv)):
             return {"error":"Argumentos do processo invalidos"}
         if (not isinstance(workdir,str) or len(workdir)>240 or
-                isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=20):
+                isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=12):
             return {"error":"Diretorio ou timeout invalido"}
     if operation=="read_text":
         start=kwargs.get("start_line",1)
@@ -144,8 +144,6 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
                             "somos-o-enigma-web, modulo tests.test_*, "
                             "--settings=config.settings.test --noinput. "
                             "O controle local 'nexo control on' tambem e obrigatorio."}
-        if not exact_django_test and kwargs.get("timeout_seconds",10)>12:
-            return {"error":"Diagnosticos comuns usam timeout maximo de 12s"}
 
     if operation in BROKER_OPS:
         if platform!="linux" or identity.get("name")!="bta":
