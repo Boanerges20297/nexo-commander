@@ -28,6 +28,24 @@ allow_exists() {
 deny_exists() {
     ipt -C VPN_RESTRICTED -d "$NEXO/32" -j DROP >/dev/null 2>&1
 }
+allow_before_deny() {
+    # iptables -C checks existence, not order: an earlier DROP shadows ACCEPT.
+    docker exec "$WG_CONTAINER" iptables -S VPN_RESTRICTED | awk \
+        -v source="$OWNER/32" -v destination="$NEXO/32" -v port="$C_PORT" '
+        $1 == "-A" && $2 == "VPN_RESTRICTED" {
+            index_in_chain++
+            if (index($0, "-s " source " ") &&
+                index($0, "-d " destination " ") &&
+                index($0, "--dport " port " ") &&
+                index($0, "-j ACCEPT") && !first_allow)
+                first_allow = index_in_chain
+            if (index($0, "-d " destination " ") &&
+                index($0, "-j DROP") && !first_deny)
+                first_deny = index_in_chain
+        }
+        END { exit !(first_allow && (!first_deny || first_allow < first_deny)) }
+        '
+}
 verify() {
     docker inspect -f '{{.State.Running}}' "$WG_CONTAINER" | grep -qx true
     docker inspect -f '{{.State.Running}}' "$NEXO_CONTAINER" | grep -qx true
@@ -65,7 +83,7 @@ remove() {
 case "$ACTION" in
   --check)
     verify
-    if dnat_exists && snat_exists && allow_exists && deny_exists; then
+    if dnat_exists && snat_exists && allow_exists && deny_exists && allow_before_deny; then
         echo 'NEXO VPN owner-only route and ACL: active'
     else
         echo 'NEXO VPN route or ACL incomplete'
@@ -84,13 +102,13 @@ case "$ACTION" in
         ipt -I VPN_RESTRICTED 1 -d "$NEXO/32" -j DROP
         echo 'NEXO VPN deny-by-default installed'
     fi
-    if ! allow_exists; then
+    if ! allow_before_deny; then
         ipt -I VPN_RESTRICTED 1 -s "$OWNER/32" -d "$NEXO/32" \
           -p tcp --dport "$C_PORT" -j ACCEPT
-        echo 'NEXO owner-only VPN allowance installed'
+        echo 'NEXO owner-only VPN allowance restored before DROP'
     fi
     # Ensure symmetric replies: the NEXO container has no route to the WG client subnet.
-    # SNAT only boanerges -> NEXO:8000. Other services and peers are unchanged.
+    # SNAT only boanerges -> NEXO:8001. Other services and peers are unchanged.
     if ! snat_exists; then
         nat -A POSTROUTING -s "$OWNER/32" -d "$NEXO/32" \
           -p tcp --dport "$C_PORT" -j MASQUERADE
