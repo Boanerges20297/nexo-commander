@@ -172,11 +172,11 @@ class LocalUnixClientTests(unittest.TestCase):
     def test_allowlist_path_and_scope(self):
         self.assertIn("error",local.bridge({
             "operation":"broker_prepare","path":"../../../etc/passwd",
-            "plan_id":str(uuid.uuid4()),"device_id":str(uuid.uuid4()),
+            "plan_id":str(uuid.uuid4()),"broker_device_id":str(uuid.uuid4()),
             "requested_operation":"git.fetch","target":"nexo-commander"}))
         self.assertIn("error",local.bridge({
             "operation":"broker_prepare","path":"",
-            "plan_id":str(uuid.uuid4()),"device_id":str(uuid.uuid4()),
+            "plan_id":str(uuid.uuid4()),"broker_device_id":str(uuid.uuid4()),
             "requested_operation":"docker.restart","target":"somos-enigma"}))
         self.assertIn("error",local.bridge({
             "operation":"broker_prove","path":"",
@@ -188,6 +188,7 @@ class LocalUnixClientTests(unittest.TestCase):
             listening=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
             listening.bind(str(endpoint))
             listening.listen(1)
+            listening.settimeout(3)
             requests=[]
             def server():
                 with listening.accept()[0] as conn:
@@ -205,7 +206,7 @@ class LocalUnixClientTests(unittest.TestCase):
                 result=local.bridge({
                     "operation":"broker_prepare","path":"",
                     "plan_id":str(uuid.uuid4()),
-                    "device_id":str(uuid.uuid4()),
+                    "broker_device_id":str(uuid.uuid4()),
                     "requested_operation":"git.fetch",
                     "target":"nexo-commander"})
             thread.join(timeout=5)
