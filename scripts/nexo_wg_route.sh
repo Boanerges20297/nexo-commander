@@ -1,7 +1,7 @@
 #!/bin/sh
-# Private NEXO WireGuard route, idempotent and separately removable.
-# Only boanerges peer 10.8.0.2 -> 10.8.0.1:18766 -> NEXO 172.16.4.20:8000.
-# Existing wg-easy peers, generic ACL and other DNAT services remain untouched.
+# NEXO owner-only WireGuard forwarding and isolation.
+# Restricts VPN ingress to boanerges peer 10.8.0.2.
+# Does not alter existing VPN peer definitions or routes to other services.
 set -eu
 ACTION="${1:---check}"
 OWNER="10.8.0.2"
@@ -12,14 +12,20 @@ C_PORT="8000"
 WG_CONTAINER="wg-easy"
 NEXO_CONTAINER="nexo-gateway"
 
-nat() { docker exec "$WG_CONTAINER" iptables -t nat "$@"; }
-
-rule_exists() {
+ipt() { docker exec "$WG_CONTAINER" iptables "$@"; }
+nat() { ipt -t nat "$@"; }
+dnat_exists() {
     nat -C PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
         -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT" >/dev/null 2>&1
 }
-
-check_prerequisites() {
+allow_exists() {
+    ipt -C VPN_RESTRICTED -s "$OWNER/32" -d "$NEXO/32" \
+        -p tcp --dport "$C_PORT" -j ACCEPT >/dev/null 2>&1
+}
+deny_exists() {
+    ipt -C VPN_RESTRICTED -d "$NEXO/32" -j DROP >/dev/null 2>&1
+}
+verify() {
     docker inspect -f '{{.State.Running}}' "$WG_CONTAINER" | grep -qx true
     docker inspect -f '{{.State.Running}}' "$NEXO_CONTAINER" | grep -qx true
     python3 - <<'PY'
@@ -29,38 +35,62 @@ ip='10.8.0.2'
 db=sqlite3.connect('file:/opt/wg-easy/wg-easy.db?mode=ro', uri=True)
 row=db.execute('SELECT name, ipv4_address, enabled FROM clients_table WHERE name=?',(owner,)).fetchone()
 if row!=(owner,ip,1):
-    sys.exit('ABORT: unexpected owner VPN peer identity/address')
+    sys.exit('ABORT: VPN owner identity/address changed')
 net=json.loads(subprocess.check_output(['docker','inspect','nexo-gateway','--format','{{json .NetworkSettings.Networks}}'], text=True))
 entry=net.get('wg-easy_default') or {}
 if entry.get('IPAddress') != '172.16.4.20':
-    sys.exit('ABORT: NEXO is not on expected dedicated WG bridge address')
-print('Verified VPN owner and NEXO target')
+    sys.exit('ABORT: NEXO private address/network changed')
 PY
 }
-
+remove() {
+    if dnat_exists; then
+        nat -D PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
+          -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT"
+    fi
+    if allow_exists; then
+        ipt -D VPN_RESTRICTED -s "$OWNER/32" -d "$NEXO/32" \
+          -p tcp --dport "$C_PORT" -j ACCEPT
+    fi
+    if deny_exists; then
+        ipt -D VPN_RESTRICTED -d "$NEXO/32" -j DROP
+    fi
+}
 case "$ACTION" in
   --check)
-    check_prerequisites
-    if rule_exists; then echo 'NEXO VPN DNAT: active'; else echo 'NEXO VPN DNAT: not installed'; fi
+    verify
+    if dnat_exists && allow_exists && deny_exists; then
+        echo 'NEXO VPN owner-only route and ACL: active'
+    else
+        echo 'NEXO VPN route or ACL incomplete'
+        exit 1
+    fi
     ;;
   --apply)
-    check_prerequisites
-    if rule_exists; then
-       echo 'NEXO VPN DNAT already active'
-    else
-       nat -A PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
+    if ! verify; then
+        echo 'NEXO VPN prerequisite failed; withdrawing prior route/ACL if present' >&2
+        remove
+        exit 1
+    fi
+    # Two NEXO-specific filter rules run BEFORE existing VPN_RESTRICTED policy.
+    # Preserve any existing NEXO rules by checking first, and never alter others.
+    if ! deny_exists; then
+        ipt -I VPN_RESTRICTED 1 -d "$NEXO/32" -j DROP
+        echo 'NEXO VPN deny-by-default installed'
+    fi
+    if ! allow_exists; then
+        ipt -I VPN_RESTRICTED 1 -s "$OWNER/32" -d "$NEXO/32" \
+          -p tcp --dport "$C_PORT" -j ACCEPT
+        echo 'NEXO owner-only VPN allowance installed'
+    fi
+    if ! dnat_exists; then
+        nat -A PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
           -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT"
-       echo 'NEXO VPN DNAT installed for boanerges'
+        echo 'NEXO owner-only VPN forwarding installed'
     fi
     ;;
   --remove)
-    if rule_exists; then
-        nat -D PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
-           -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT"
-        echo 'NEXO VPN DNAT removed'
-    else
-        echo 'NEXO VPN DNAT not installed'
-    fi
+    remove
+    echo 'NEXO-only VPN route and ACL removed, other rules unchanged'
     ;;
   *)
     echo 'Usage: sh scripts/nexo_wg_route.sh [--check|--apply|--remove]' >&2
