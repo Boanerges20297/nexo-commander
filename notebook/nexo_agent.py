@@ -1,4 +1,4 @@
-"""NEXO Notebook Agent v0.3: VPN presence and Desktop/Projetos file editing.
+"""NEXO Windows Agent v0.4: scoped files and owner-approved bounded processes.
 
 Run once for enrollment/diagnostics: python nexo_agent.py --once
 Run continuously: pythonw.exe nexo_agent.py --loop
@@ -20,7 +20,7 @@ from project_files import perform, ensure_workspace, cleanup_backups, Refused
 from urllib.error import HTTPError, URLError
 import uuid
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ENDPOINT = "http://10.8.0.1:18767"
 HOME = Path(os.environ.get("LOCALAPPDATA",str(Path.home()))) / "NEXO"
 CONFIG = HOME / "agent.json"
@@ -101,8 +101,12 @@ def poll_file_job(state,log):
     operation=task.get("operation","")
     path=task.get("path","")
     # Explicit dispatch, never execute dynamic shell/process instructions.
-    safe_args={k:task[k] for k in ("content","expected_sha256","find","replace","start_line") if k in task}
-    result=perform(operation,path,**safe_args)
+    if operation=="run_process":
+        from remote_process import run
+        result=run(task.get("argv"),task.get("workdir",""),task.get("timeout_seconds",10))
+    else:
+        safe_args={k:task[k] for k in ("content","expected_sha256","find","replace","start_line") if k in task}
+        result=perform(operation,path,**safe_args)
     post("/v1/jobs/result",{"device_id":state["device_id"],
                             "job_id":job,"result":result},state["secret"])
     log.info("Desktop/Projetos request completed: %s",operation)
