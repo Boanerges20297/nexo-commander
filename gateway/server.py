@@ -128,6 +128,31 @@ def request_task_approval(device_id: str, task_id: str, description: str,
                          valid_minutes=valid_minutes)
 
 
+
+@mcp.tool()
+def request_command_execution(device_id: str, task_id: str, description: str,
+                              argv: list[str], workdir: str = "",
+                              timeout_seconds: int = 10) -> dict[str, object]:
+    """Ask the owner to authorize one allowlisted diagnostic command."""
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from command_requests import request_command
+    return request_command(device_id=device_id, task_id=task_id,
+                           description=description, argv=argv,
+                           workdir=workdir, timeout_seconds=timeout_seconds)
+
+@mcp.tool()
+def get_command_execution(request_id: str) -> dict[str, object]:
+    """Read status or result for a requested diagnostic process."""
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from contextlib import closing
+    from device_registry import connection
+    from command_requests import result
+    with closing(connection()) as db:
+        return result(db, request_id)
+
+
 if MODE == "oauth":
     from approval_portal import attach
     attach(mcp)
