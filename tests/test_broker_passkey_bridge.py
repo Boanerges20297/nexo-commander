@@ -93,7 +93,7 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("options",result)
         self.assertEqual(args.args[:3],("broker_prepare","",self.client_id))
         self.assertEqual(args.kwargs["requested_operation"],"git.fetch")
-        self.assertEqual(args.kwargs["device_id"],self.client_id)
+        self.assertEqual(args.kwargs["broker_device_id"],self.client_id)
         self.assertEqual(args.kwargs["plan_id"],self.plan)
 
     def test_one_time_broker_reply_checked_and_session_bound(self):
@@ -159,7 +159,7 @@ class BridgeTests(unittest.TestCase):
                 (win,"STI01","Windows","a"*64,int(time.time()),
                  int(time.time()),"0.4.1"))
         response=file_jobs.queue_and_wait(
-            "broker_prepare","",win,plan_id=self.plan,device_id=win,
+            "broker_prepare","",win,plan_id=self.plan,broker_device_id=win,
             requested_operation="git.fetch",target="nexo-commander")
         self.assertIn("error",response)
         response=file_jobs.queue_and_wait(
