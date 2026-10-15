@@ -21,11 +21,14 @@ class FakeMCP:
             return fn
         return register
 
-def request(method,path,*,cookie="",origin="",data=None):
+def request(method,path,*,cookie="",origin="",data=None,fetch_site="",fetch_mode="",referer=""):
     raw=urlencode(data or {}).encode()
     headers=[(b"content-type",b"application/x-www-form-urlencoded")]
     if cookie: headers.append((b"cookie",cookie.encode()))
     if origin: headers.append((b"origin",origin.encode()))
+    if referer: headers.append((b"referer",referer.encode()))
+    if fetch_site: headers.append((b"sec-fetch-site",fetch_site.encode()))
+    if fetch_mode: headers.append((b"sec-fetch-mode",fetch_mode.encode()))
     async def receive():return {"type":"http.request","body":raw,"more_body":False}
     return Request({"type":"http","method":method,"path":path,
                     "headers":headers,"query_string":b"","scheme":"https"},receive)
@@ -74,6 +77,55 @@ class OwnerPortalTests(unittest.TestCase):
             self.assertEqual(active_task(db,device_id=self.device,operation="write_text"),"test-write")
             self.assertTrue(portal.apply_action(db,action="revoke",request_id=request_id))
             self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+    def test_real_browser_approval_post_succeeds_with_origin(self):
+        request_id = self.queue()["request_id"]
+        with portal._db() as db:
+            session = portal.begin_session(db)
+            csrf = portal.get_session(db,request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+session))[0]
+        async def verify():
+            response = await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,origin=portal.BASE,
+                data={"csrf":csrf,"action":"approve","request_id":request_id}))
+            self.assertEqual(response.status_code,303)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertEqual(active_task(db,device_id=self.device,operation="write_text"),"test-write")
+
+    def test_originless_chrome_form_post_uses_fetch_metadata(self):
+        request_id = self.queue()["request_id"]
+        with portal._db() as db:
+            session = portal.begin_session(db)
+            csrf = portal.get_session(db,request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+session))[0]
+        async def verify():
+            response = await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,
+                fetch_site="same-origin",fetch_mode="navigate",
+                data={"csrf":csrf,"action":"reject","request_id":request_id}))
+            self.assertEqual(response.status_code,303)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertEqual(db.execute("SELECT status FROM nexo_portal_requests WHERE request_id=?",
+                        (request_id,)).fetchone()[0],"rejected")
+            self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+
+    def test_external_origin_not_bypassed_by_fetch_metadata(self):
+        request_id = self.queue()["request_id"]
+        with portal._db() as db:
+            session = portal.begin_session(db)
+            csrf = portal.get_session(db,request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+session))[0]
+        async def verify():
+            response = await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,origin="https://evil.example",
+                fetch_site="same-origin",fetch_mode="navigate",
+                data={"csrf":csrf,"action":"approve","request_id":request_id}))
+            self.assertEqual(response.status_code,403)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+
     def test_unauthenticated_and_csrf_fail_closed(self):
         self.queue()
         async def verify():
