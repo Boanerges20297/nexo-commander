@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile NEXO owner-only VPN ingress route
+Wants=docker.service
+After=docker.service
+ConditionPathExists=/opt/nexo-commander/scripts/nexo_wg_route.sh
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/nexo-commander/scripts/nexo_wg_route.sh --apply
+TimeoutStartSec=25s
