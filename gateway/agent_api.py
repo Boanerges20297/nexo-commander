@@ -1,6 +1,6 @@
-"""Private agent control-plane: VPN-only enrollment, heartbeat and read-only jobs.
+"""Private agent control-plane: VPN-only enrollment, heartbeat and scoped file jobs.
 
-No shell execution, file writes, or remote-control endpoints.
+No shell execution, arbitrary filesystem access, or public control endpoints.
 MUST NOT be published through Traefik or bound on the public host.
 """
 import os
@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from device_registry import enroll_once, heartbeat
-from readonly_jobs import claim, complete
+from file_jobs import claim, complete
 
 OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
 ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
@@ -81,7 +81,7 @@ async def complete_readonly_job(request: Request):
     if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
         return JSONResponse({"error":"authentication required"},status_code=401)
     data=await request.body()
-    if len(data)>24000:
+    if len(data)>27000:
         return JSONResponse({"error":"result too large"},status_code=413)
     try:
         import json
