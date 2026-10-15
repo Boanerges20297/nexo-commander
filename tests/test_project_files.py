@@ -68,8 +68,8 @@ class ScopedProjectFiles(unittest.TestCase):
         self.assertTrue(result.get("ok"),result)
         self.assertEqual(result["path"],"app/main.py")
         self.assertEqual(files.cleanup_backups()["count"],1)
-        self.assertEqual((self.root/"app"/"main.py").read_text(encoding="utf-8"),
-                         'print("alias")\\n'.replace('\\\\n','\\n'))
+        self.assertEqual((self.root/"app"/"main.py").read_text(encoding="utf-8").splitlines(),
+                         ['print("alias")'])
         self.assertIn("error",files.write_text("../outside.py","bad","NEW"))
 
     def test_no_more_than_two_backups_per_file(self):
