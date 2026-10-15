@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import threading
 
 from project_files import Refused, resolve
 
@@ -72,25 +73,50 @@ def run(argv, workdir="", timeout_seconds=10):
         return {"error": str(exc)[:160]}
     started = time.monotonic()
     try:
-        # Pipes and subprocess.run enforce a bounded lifetime. OS-level access is
-        # still the current user's; restricting cwd is NOT a filesystem sandbox.
-        completed = subprocess.run(
-            argv, cwd=str(wd), input=b"", stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, shell=False,
-            timeout=timeout_seconds, check=False
+        # Drain output continuously but retain at most MAX_OUTPUT bytes in RAM.
+        # shell=False prevents implicit interpretation by cmd.exe.
+        proc = subprocess.Popen(
+            argv, cwd=str(wd), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False
         )
-        raw = completed.stdout or b""
-        outcome = {
-            "exit_code": completed.returncode,
-            "output": raw[:MAX_OUTPUT].decode("utf-8", errors="replace"),
-            "truncated": len(raw) > MAX_OUTPUT,
+        captured = bytearray()
+        clipped = [False]
+
+        def drain():
+            try:
+                while True:
+                    data = proc.stdout.read(4096)
+                    if not data:
+                        break
+                    remaining = MAX_OUTPUT - len(captured)
+                    if remaining:
+                        captured.extend(data[:remaining])
+                    if len(data) > remaining:
+                        clipped[0] = True
+            except (OSError, ValueError):
+                pass
+
+        pump = threading.Thread(target=drain, daemon=True)
+        pump.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+        pump.join(timeout=2)
+        proc.stdout.close()
+        if timed_out:
+            _audit("timeout", argv)
+            return {"error": "Comando atingiu o limite de tempo", "timeout_seconds": timeout_seconds}
+        _audit("completed", argv)
+        return {
+            "exit_code": proc.returncode,
+            "output": bytes(captured).decode("utf-8", errors="replace"),
+            "truncated": bool(clipped[0]),
             "duration_ms": int((time.monotonic() - started) * 1000)
         }
-        _audit("completed", argv)
-        return outcome
-    except subprocess.TimeoutExpired:
-        _audit("timeout", argv)
-        return {"error": "Comando atingiu o limite de tempo", "timeout_seconds": timeout_seconds}
     except (OSError, ValueError) as exc:
         _audit("error", argv)
         return {"error": f"Falha ao iniciar comando: {type(exc).__name__}"}
