@@ -1,4 +1,4 @@
-"""NEXO Windows Agent v0.4: scoped files and owner-approved bounded processes.
+"""NEXO Windows Agent v0.4.1: scoped files and owner-approved bounded processes.
 
 Run once for enrollment/diagnostics: python nexo_agent.py --once
 Run continuously: pythonw.exe nexo_agent.py --loop
@@ -20,7 +20,7 @@ from project_files import perform, ensure_workspace, cleanup_backups, Refused
 from urllib.error import HTTPError, URLError
 import uuid
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 ENDPOINT = "http://10.8.0.1:18767"
 HOME = Path(os.environ.get("LOCALAPPDATA",str(Path.home()))) / "NEXO"
 CONFIG = HOME / "agent.json"
@@ -100,10 +100,13 @@ def poll_file_job(state,log):
     job=task.get("job_id","")
     operation=task.get("operation","")
     path=task.get("path","")
-    # Explicit dispatch, never execute dynamic shell/process instructions.
+    # Explicit dispatch: the process operation is separately gated by local consent.
     if operation=="run_process":
         from remote_process import run
         result=run(task.get("argv"),task.get("workdir",""),task.get("timeout_seconds",10))
+    elif operation=="search_files":
+        from project_search import search_names
+        result=search_names(task.get("query"),path,task.get("limit",30))
     else:
         safe_args={k:task[k] for k in ("content","expected_sha256","find","replace","start_line") if k in task}
         result=perform(operation,path,**safe_args)
