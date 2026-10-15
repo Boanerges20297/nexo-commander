@@ -240,26 +240,41 @@ def owner_dashboard(db,csrf):
 
 
 def _same_origin(request):
-    """Verify same-origin form submission without relying solely on Origin.
+    """Reject positive cross-origin signals; permit header-stripping browsers.
 
-    Some browser/privacy configurations omit Origin for form navigation.
-    A present Origin must match exactly. If absent, require same-origin
-    Fetch Metadata or an exact HTTPS Referer origin. CSRF and owner
-    session checks remain mandatory for every state-changing request.
+    An authenticated owner session and an unguessable CSRF form token are
+    *always* mandatory, including when browser privacy settings strip
+    Origin, Referer and Sec-Fetch-* entirely. A conflicting explicit Origin,
+    Referer or Fetch Metadata is refused instead of bypassed.
     """
-    origin = request.headers.get("origin")
-    if origin:
-        return hmac.compare_digest(origin, BASE)
-    referer = request.headers.get("referer")
-    if referer:
-        from urllib.parse import urlsplit
-        expected = urlsplit(BASE)
-        actual = urlsplit(referer)
-        return (actual.scheme == expected.scheme and
-                actual.netloc == expected.netloc and
-                not actual.username and not actual.password)
-    return (request.headers.get("sec-fetch-site") == "same-origin" and
-            request.headers.get("sec-fetch-mode") == "navigate")
+    from urllib.parse import urlsplit
+
+    def same_site(url):
+        try:
+            actual, expected = urlsplit(url), urlsplit(BASE)
+            if actual.scheme != "https" or expected.scheme != "https":
+                return False
+            if actual.username or actual.password:
+                return False
+            return (actual.hostname or "").casefold() == (expected.hostname or "").casefold() and (actual.port or 443) == (expected.port or 443)
+        except ValueError:
+            return False
+
+    origin = request.headers.get("origin", "").strip()
+    if origin and origin != "null":
+        if not same_site(origin):
+            return False
+    referer = request.headers.get("referer", "").strip()
+    if referer and not same_site(referer):
+        return False
+    site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if site in ("cross-site", "same-site"):
+        return False
+    if site not in ("", "none", "same-origin"):
+        return False
+    # Origin: null or missing metadata is not proof of origin; the
+    # session-bound CSRF token validated later remains the security gate.
+    return True
 
 
 def _parse_form(data):
