@@ -1,0 +1,76 @@
+"""Task-scoped approvals for NEXO jobs.
+
+Approval is issued only by a separate trusted owner-facing channel, never by
+a model-supplied tool argument. Tokens are stored hashed and consumed at queue
+time. Destructive actions require their own one-use approval.
+"""
+import hashlib
+import secrets
+import sqlite3
+import time
+
+READ_ONLY = frozenset({"list_dir", "read_text", "search_files"})
+MUTATING = frozenset({"write_text", "patch_text", "run_process"})
+DESTRUCTIVE = frozenset({"delete", "remove_volume", "drop_database", "firewall_change", "reboot"})
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_approvals (
+        token_hash TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        operations TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        destructive INTEGER NOT NULL DEFAULT 0,
+        consumed INTEGER NOT NULL DEFAULT 0
+    )""")
+
+def issue(db, *, owner_verified, device_id, task_id, operations, ttl_seconds=900,
+          destructive=False):
+    if not owner_verified:
+        raise PermissionError("Owner verification required")
+    ops = frozenset(operations)
+    if not device_id or not task_id or not ops or ttl_seconds < 1 or ttl_seconds > 3600:
+        raise ValueError("Invalid approval scope")
+    if destructive:
+        if len(ops) != 1 or not ops <= DESTRUCTIVE:
+            raise ValueError("Destructive approval must name exactly one operation")
+    elif not ops <= MUTATING:
+        raise ValueError("Invalid task operations")
+    init(db)
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    db.execute("INSERT INTO nexo_approvals VALUES (?,?,?,?,?,0,?,0)",
+               (digest, device_id, task_id, ",".join(sorted(ops)),
+                int(time.time()) + ttl_seconds, int(destructive)))
+    return token
+
+def authorize(db, *, token, device_id, task_id, operation, destructive=False):
+    if operation in READ_ONLY and not destructive:
+        return True
+    if not isinstance(token, str) or not token:
+        return False
+    init(db)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    row = db.execute("""SELECT device_id,task_id,operations,expires_at,revoked,
+                               destructive,consumed FROM nexo_approvals
+                        WHERE token_hash=?""", (digest,)).fetchone()
+    if not row:
+        return False
+    device, task, ops, expiry, revoked, is_destructive, consumed = row
+    if (device != device_id or task != task_id or operation not in ops.split(",")
+        or expiry <= int(time.time()) or revoked or bool(is_destructive) != bool(destructive)
+        or (destructive and consumed)):
+        return False
+    if destructive:
+        changed = db.execute("""UPDATE nexo_approvals SET consumed=1
+                    WHERE token_hash=? AND consumed=0 AND revoked=0""",
+                    (digest,)).rowcount
+        return changed == 1
+    return True
+
+def revoke(db, token):
+    init(db)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    return db.execute("UPDATE nexo_approvals SET revoked=1 WHERE token_hash=?",
+                      (digest,)).rowcount
