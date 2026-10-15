@@ -235,6 +235,8 @@ def _form(request_id,action,csrf,title,cls=""):
 
 def owner_dashboard(db,csrf):
     init(db)
+    from task_approvals import init as init_grants
+    init_grants(db)
     now=int(time.time())
     pending=db.execute("""SELECT r.request_id,r.task_id,r.description,r.operations,
         r.valid_minutes,d.hostname FROM nexo_portal_requests r
