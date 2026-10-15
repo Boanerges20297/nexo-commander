@@ -291,6 +291,26 @@ def owner_dashboard(db,csrf):
             preview = json.dumps(outcome,ensure_ascii=False)[:8000]
             sections.append("<pre>"+_short(preview)+"</pre>")
         sections.append("</article>")
+    from admin_plans import recent as recent_admin_plans
+    plans=recent_admin_plans(db,limit=10)
+    sections.append("<h2>Planos administrativos (somente prévia)</h2>")
+    sections.append("<p class='muted'>Nenhum plano desta seção executa comandos. "
+                    "Operações privilegiadas continuam desabilitadas até existir "
+                    "um executor isolado e nova confirmação do proprietário.</p>")
+    if not plans:
+        sections.append("<p>Nenhum plano administrativo preparado.</p>")
+    for plan_id,task,operation,target,description,risk,impact,validation,manifest_sha,created,expires,state,device in plans:
+        sections.append("<article><strong>"+_short(task)+"</strong>"
+                        "<p>Máquina: "+_short(device)+"</p>"
+                        "<p>Operação: <code>"+_short(operation)+"</code></p>"
+                        "<p>Recurso exato: <strong>"+_short(target)+"</strong></p>"
+                        "<p>Descrição: "+_short(description)+"</p>"
+                        "<p>Risco: "+_short(risk)+"</p>"
+                        "<p>Impacto: "+_short(impact)+"</p>"
+                        "<p>Verificação: "+_short(validation)+"</p>"
+                        "<p>Estado: <strong>Prévia sem execução</strong></p>"
+                        "<small>Manifesto SHA-256: "+_short(manifest_sha)+"</small>"
+                        "</article>")
     sections.append("<h2>Autorizações ativas</h2>")
     if not active:sections.append("<p>Nenhuma autorização ativa.</p>")
     for req_id,task,device,expiry in active:
