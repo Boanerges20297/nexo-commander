@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 MODE = os.environ.get("NEXO_MODE", "")
 if MODE not in ("local-only", "oauth"):
     raise RuntimeError("NEXO_MODE must be explicitly local-only or oauth")
