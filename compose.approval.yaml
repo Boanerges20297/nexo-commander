@@ -1,0 +1,6 @@
+# Enable only after the owner has registered the exact GitHub OAuth callback URL.
+# Custom /approve browser routes have their own authentication and CSRF checks.
+services:
+  gateway:
+    environment:
+      NEXO_APPROVAL_WEB_ENABLED: "yes"
