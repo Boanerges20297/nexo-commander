@@ -78,7 +78,9 @@ def list_devices():
             "enrolled_at": r[3], "last_seen": r[4],
             "status": "revoked" if r[5] else "online" if r[4] and now-r[4] <= 150 else "offline",
             "agent_version": r[6],
-            "capabilities": (["heartbeat","list_files","read_file","write_file","patch_file","run_process"]
+            "capabilities": (["heartbeat","list_files","read_file","write_file","patch_file","run_process","search_files"]
+                             if r[6] and r[6].startswith("0.4.1")
+                             else ["heartbeat","list_files","read_file","write_file","patch_file","run_process"]
                              if r[6] and r[6].startswith("0.4.")
                              else ["heartbeat","list_files","read_file","write_file","patch_file"]
                              if r[6] and r[6].startswith("0.3.")
