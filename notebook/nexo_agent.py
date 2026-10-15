@@ -31,7 +31,8 @@ def setup_logging():
         handler=RotatingFileHandler(HOME/"agent.log",maxBytes=300_000,backupCount=2,encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logger.addHandler(handler)
-        logger.addHandler(logging.StreamHandler(sys.stdout))
+        if sys.stdout is not None:
+            logger.addHandler(logging.StreamHandler(sys.stdout))
     return logger
 
 def load_config():
