@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
-from project_files import perform, ensure_workspace, Refused
+from project_files import perform, ensure_workspace, cleanup_backups, Refused
 from urllib.error import HTTPError, URLError
 import uuid
 
@@ -135,14 +135,18 @@ def main():
             return 0
     log.info("NEXO Notebook Agent %s started (Desktop/Projetos only)",VERSION)
     next_pulse=0.0
+    next_cleanup=0.0
     while True:
         try:
+            if time.monotonic()>=next_cleanup:
+                cleanup_backups()
+                next_cleanup=time.monotonic()+3600
             if time.monotonic()>=next_pulse:
                 cycle(state,log)
                 next_pulse=time.monotonic()+60
             if args.loop and state.get("enrolled"):
                 poll_file_job(state,log)
-        except (HTTPError,URLError,TimeoutError,OSError,ValueError) as exc:
+        except (HTTPError,URLError,TimeoutError,OSError,ValueError,Refused) as exc:
             code=getattr(exc,"code",None)
             log.warning("Private agent channel unavailable: %s",code or type(exc).__name__)
             if args.once:
