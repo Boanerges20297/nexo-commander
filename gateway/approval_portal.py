@@ -211,6 +211,20 @@ def _short(value):
     return html.escape(str(value),quote=True)
 
 
+def owner_login_page(logged_out=False):
+    """Manual sign-in entry: never silently reauthorize through GitHub."""
+    title = ("Sessão encerrada com segurança." if logged_out
+             else "Acesso restrito ao proprietário.")
+    detail = ("O acesso ao NEXO foi encerrado neste navegador. "
+              "Isso não desconecta sua conta GitHub." if logged_out
+              else "Para entrar, confirme sua identidade com GitHub. "
+                   "A sessão do NEXO dura apenas 15 minutos.")
+    return _layout("<article><h2>" + _short(title) + "</h2>"
+                   "<p>" + _short(detail) + "</p>"
+                   "<a class='button' href='/approve/login'>Entrar com GitHub</a>"
+                   "</article>")
+
+
 def _form(request_id,action,csrf,title,cls=""):
     return ('<form method="post" action="/approve/action">'
             '<input type="hidden" name="csrf" value="'+_short(csrf)+'">'
@@ -340,8 +354,14 @@ def attach(mcp):
         with closing(_db()) as db:
             session=get_session(db,request)
             if session is None:
-                return RedirectResponse("/approve/login",status_code=302,headers=HEADERS)
+                return page(owner_login_page())
             return page(owner_dashboard(db,session[0]))
+
+    @mcp.custom_route("/approve/signed-out",methods=["GET"])
+    async def signed_out(request):
+        if not ENABLED:
+            return disabled()
+        return page(owner_login_page(logged_out=True))
 
     @mcp.custom_route("/approve/login",methods=["GET"])
     async def login(request):
@@ -400,15 +420,18 @@ def attach(mcp):
         with closing(_db()) as db:
             session=get_session(db,request)
             if session is None:
-                return RedirectResponse("/approve/login",status_code=303,headers=HEADERS)
+                return RedirectResponse("/approve",status_code=303,headers=HEADERS)
             if not hmac.compare_digest(fields.get("csrf",""),session[0]):
                 return page(_layout("<p>Validação da sessão expirou. Atualize a página de autorizações e tente novamente.</p>"),403)
             what=fields.get("action","")
             if what=="logout":
                 db.execute("DELETE FROM nexo_portal_sessions_v2 WHERE session_hash=?",
                            (_hash(request.cookies[SESSION_COOKIE]),))
-                response=RedirectResponse("/approve/login",status_code=303,headers=HEADERS)
-                response.delete_cookie(SESSION_COOKIE,path="/")
+                # Do NOT start GitHub OAuth here: an active GitHub session
+                # would otherwise immediately sign the owner into NEXO again.
+                response=RedirectResponse("/approve/signed-out",status_code=303,headers=HEADERS)
+                response.delete_cookie(SESSION_COOKIE,path="/",secure=True,httponly=True,samesite="lax")
+                response.delete_cookie(LOGIN_COOKIE,path="/",secure=True,httponly=True,samesite="lax")
                 return response
             if not apply_action(db,action=what,request_id=fields.get("request_id","")):
                 return page("Request expired or unavailable",409)
