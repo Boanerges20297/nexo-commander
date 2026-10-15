@@ -119,6 +119,9 @@ case "$ACTION" in
           -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT"
         echo 'NEXO owner-only VPN forwarding installed'
     fi
+    # Mirror explicit boanerges network permissions to NEXO-STI01, when that
+    # independent wg-easy peer exists. Never change the boanerges peer.
+    python3 "$(dirname "$0")/nexo_peer_access.py" apply
     ;;
   --remove)
     remove
