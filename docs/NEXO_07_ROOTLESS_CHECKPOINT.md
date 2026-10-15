@@ -50,3 +50,17 @@ Confirmação: `NEXO ROLLBACK`. Restaura a configuração anterior do serviço, 
 
 - O staging já passou em 70 testes Python no contêiner NEXO isolado, incluindo autenticação local `SO_PEERCRED`, recusa de Docker privilegiado, limites de requisição e configuração de credenciais.
 - Não ocorreu teste real com o usuário `nexo-agent` na VPS porque a criação da conta foi recusada pelo conector. Portanto o status permanece **preparado, não implantado**.
+
+## Falha real e correção preparada — 15/10/2026
+
+O proprietário executou `--apply` no terminal Hostinger. A etapa de prova do observador falhou em `probe_observer()` com `subprocess.CalledProcessError` do comando `runuser -u nexo-agent ... python3 -c ...`, status `1`. Como o instalador capturava `stderr` sem reproduzi-lo, **a causa exata ficou desconhecida**. Não afirmar conclusivamente que foi permissão, Docker ou timing. A hipótese principal é o serviço systemd `Type=simple` retornar "Started" antes de o socket Unix ficar pronto.
+
+O rollback automático foi **verificado diretamente**: `nexo-linux-agent.service` voltou a `User=root` com o código `diagnostics-20261015`, `ActiveState=active`; `nexo-readonly-observer.service` está ausente; `/etc/nexo/linux-agent.json` continua `root:root 0600`; workspace `root:root 0700`; conta `nexo-agent` (UID 999) criada, fora do grupo `docker`; backup inicial `/root/nexo-varlib-pre-rootless-20261015` `root:root 0700`. Gateway `0.7.0-preview.1` e STI/VPS online.
+
+**Correções já copiadas ao staging `rootless-20261015` (sem ativar):**
+- `wait_observer_ready()`: espera até 12 segundos o socket Unix aparecer, e mais 250 ms para o `listen()` estar pronto;
+- `probe_observer()`: retorna `RuntimeError` explicativa com código, stdout/stderr limitados, preservando a resposta `error` do broker em vez de ocultá-la num `CalledProcessError`;
+- retry preserva o backup original e cria `/root/nexo-varlib-pre-rootless-20261015-retry`, sem sobrescrever o anterior; uma terceira execução é bloqueada se a segunda cópia já existir;
+- três testes específicos adicionados; **73 testes passam**, e `python3 -m py_compile` sem erro.
+
+**Atenção:** o instalador corrigido **ainda não foi reexecutado** pelo proprietário. Apenas ele deve usar o terminal autorizado da VPS; não executar criação da conta via rotas indiretas quando o Remote Desktop Commander a bloqueia. Recomendação: um único retry `sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --apply`; se falhar, solicitar a nova mensagem de erro detalhada e investigar antes de repetir. O NEXO em produção permanece funcional.
