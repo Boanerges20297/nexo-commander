@@ -33,3 +33,11 @@ O código do painel está no GitHub e passou nos testes isolados na VPS; **não 
 - GitHub OAuth e HTTPS reduzem riscos, mas não demonstram sozinhos ausência de vulnerabilidades.
 - O usuário nunca precisa conceder poder administrativo pelo link; o painel só autoriza permissões previamente definidas no Gateway.
 - Administrar Docker e shell privilegiado ainda requer um broker separado que não permita contornar a confirmação de operações destrutivas.
+
+## Sessões do proprietário — NEXO 0.5.4 (15/10/2026)
+- O navegador recebe um cookie `Secure`, `HttpOnly`, `SameSite=Lax`, com `Max-Age=900` (15 minutos).
+- O Gateway confere a expiração absoluta a cada GET/POST, inclusive para formulários já abertos, sem renovação por atividade.
+- A migração para o cookie `__Host-nexo-owner-session-v2` e a tabela `nexo_portal_sessions_v2` revoga todos os cookies anteriores. Na implantação, o registro da única sessão legada foi excluído (`old_sessions_before=1`, `old_sessions_after=0`).
+- Ao expirar, uma tentativa de aprovação redireciona para o login; o CSRF da sessão anterior deixa de ser aceito.
+- O login GitHub pode usar a sessão GitHub que já está aberta e não obrigar a digitar senha novamente. Para verificação independente em operações críticas, planejar confirmação adicional (passkey/WebAuthn ou outro segundo fator), não presumir que 15 minutos impedem acesso em dispositivo desbloqueado.
+- Validações isoladas: 39 testes passaram na VPS. Deploy de `nexo-gateway:0.5.4` com `nexo-agent-hub` mantido intacto. HTTPS público e ping MCP confirmados.
