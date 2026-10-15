@@ -38,6 +38,8 @@ class OwnerPortalTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.orig_db=device_registry.DB
         self.orig_enabled=portal.ENABLED
+        self.orig_base=portal.BASE
+        portal.BASE="https://nexo.neuro-diagnosis.tech"
         portal.ENABLED=True
         device_registry.DB=Path(self.temp.name)/"devices.sqlite3"
         self.device="404faafd-10c9-44fd-ac9a-159aa0d8ce78"
@@ -48,6 +50,7 @@ class OwnerPortalTests(unittest.TestCase):
         self.get=self.fake.routes["/approve",("GET",)]
     def tearDown(self):
         portal.ENABLED=self.orig_enabled
+        portal.BASE=self.orig_base
         device_registry.DB=self.orig_db
         self.temp.cleanup()
     def queue(self):
