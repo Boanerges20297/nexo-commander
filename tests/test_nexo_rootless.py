@@ -16,6 +16,7 @@ sys.path.insert(0,str(BASE/"scripts"))
 import nexo_readonly_broker as broker
 import nexo_linux_diagnostics as diagnostics
 import nexo_linux_agent as agent
+import install_nexo_rootless as installer
 
 
 @contextmanager
@@ -117,6 +118,36 @@ class BrokerTests(unittest.TestCase):
                                         "CREDENTIALS_DIRECTORY":directory},clear=True):
                 self.assertEqual(agent.agent_config_path(),
                                  Path(directory)/"agent.json")
+
+    def test_observer_waits_for_unix_listener_before_probe(self):
+        with patch.object(installer.Path,"is_socket",return_value=True), \
+             patch.object(installer.time,"sleep") as sleep:
+            installer.wait_observer_ready()
+        sleep.assert_called_once_with(0.25)
+
+    def test_probe_surfaces_remote_error_instead_of_traceback_only(self):
+        class Failed:
+            returncode=1
+            stdout=""
+            stderr="PermissionError: observer socket denied"
+        with patch.object(installer,"run",return_value=Failed()):
+            with self.assertRaisesRegex(RuntimeError,"observer socket denied"):
+                installer.probe_observer()
+
+    def test_probe_accepts_only_valid_readonly_result(self):
+        class Passed:
+            returncode=0
+            stdout='{"exit_code":0,"stdout":"nexo-gateway Up (healthy)","stderr":""}'
+            stderr=""
+        with patch.object(installer,"run",return_value=Passed()):
+            installer.probe_observer()
+        class Denied:
+            returncode=0
+            stdout='{"error":"Observer refused request: PermissionError"}'
+            stderr=""
+        with patch.object(installer,"run",return_value=Denied()):
+            with self.assertRaises(RuntimeError):
+                installer.probe_observer()
 
     def test_systemd_migration_config_is_hardened(self):
         unit=(BASE/"systemd"/"nexo-agent-rootless.conf").read_text()
