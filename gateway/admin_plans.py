@@ -49,7 +49,8 @@ def init(db):
 
 
 def request_plan(*, device_id, task_id, operation, target, description):
-    if ((operation, target) not in CATALOG
+    if (not isinstance(operation, str) or not isinstance(target, str)
+            or (operation, target) not in CATALOG
             or not isinstance(task_id, str) or not TASK.fullmatch(task_id)
             or not isinstance(description, str)
             or not 1 <= len(description.strip()) <= 220):
@@ -60,7 +61,8 @@ def request_plan(*, device_id, task_id, operation, target, description):
         return {"error": "Invalid device"}
     matching=[item for item in list_devices() if item["id"] == device_id]
     if (len(matching) != 1 or matching[0]["status"] != "online"
-            or str(matching[0]["platform"]).casefold() != "linux"):
+            or str(matching[0]["platform"]).casefold() != "linux"
+            or matching[0]["name"] != "bta"):
         return {"error": "An online Linux device is required"}
     risk, impact, validation = CATALOG[(operation,target)]
     manifest={"device_id":device_id, "task_id":task_id, "operation":operation,
