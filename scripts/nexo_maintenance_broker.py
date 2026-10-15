@@ -9,6 +9,7 @@ from pathlib import Path
 
 from nexo_owner_proof import (PINNED_KEY, challenge_for, encode64,
                               decode64, verify_assertion)
+import nexo_readonly_exec as readonly_exec
 
 SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
 DB=Path("/var/lib/nexo-maintenance/challenges.sqlite3")
@@ -232,6 +233,17 @@ def handle(conn,expected_uid,db):
         if request["action"]=="prove" and set(request)=={
                 "action","challenge_id","response"}:
             return prove_owner_signature(db,request["challenge_id"],
+                                         request["response"])
+        # Experimental read-only Git status. Disabled unless owner explicitly
+        # opts in during a SEPARATE, reviewed rollout. Never a general executor.
+        if request["action"]=="readonly_prepare" and set(request)=={
+                "action","plan_id","device_id","operation","target"}:
+            return readonly_exec.prepare(db,plan_id=request["plan_id"],
+                device_id=request["device_id"],operation=request["operation"],
+                target=request["target"])
+        if request["action"]=="readonly_complete" and set(request)=={
+                "action","challenge_id","response"}:
+            return readonly_exec.complete(db,request["challenge_id"],
                                          request["response"])
         return {"error":"No authorization or execution method exists"}
     except (OSError,ValueError,UnicodeError,sqlite3.Error,socket.timeout) as exc:

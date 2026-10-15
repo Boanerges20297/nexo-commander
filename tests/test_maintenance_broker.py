@@ -153,5 +153,45 @@ class MaintenanceProtocolTests(unittest.TestCase):
             self.assertFalse(response["executable"])
 
 
+    def test_readonly_rpc_default_disabled(self):
+        request={"action":"readonly_prepare","plan_id":self.plan,
+                 "device_id":self.device,"operation":"git.status",
+                 "target":"nexo-commander"}
+        with patch.dict("os.environ",{"NEXO_READONLY_EXEC_ENABLED":"no"}):
+            self.assertIn("error",self._request(json.dumps(request).encode()))
+            self.assertIn("error",self._request(json.dumps({
+                "action":"readonly_complete","challenge_id":str(uuid.uuid4()),
+                "response":{"id":"forged"}}).encode()))
+        self.assertIn("error",self._request(json.dumps({
+            "action":"execute","plan_id":self.plan,"owner_approved":True}).encode()))
+
+    def test_readonly_rpc_requires_fresh_proof_one_time(self):
+        with patch.dict("os.environ",{"NEXO_READONLY_EXEC_ENABLED":"yes"}):
+            prepared=self._request(json.dumps({
+                "action":"readonly_prepare","plan_id":self.plan,
+                "device_id":self.device,"operation":"git.status",
+                "target":"nexo-commander"}).encode())
+            self.assertEqual(prepared["intent"],"read_only_execution")
+            self.assertFalse(prepared["executable"])
+            with patch.object(broker.readonly_exec,"verify_assertion",
+                              return_value={"verified":True,"credential_sha256":"d"*64,
+                                            "sign_count":1}), patch.object(
+                              broker.readonly_exec,"run_git_status",
+                              return_value="") as reader:
+                payload={"action":"readonly_complete",
+                         "challenge_id":prepared["challenge_id"],
+                         "response":{"id":"test-assertion"}}
+                result=self._request(json.dumps(payload).encode())
+                self.assertEqual(result["state"],"succeeded")
+                self.assertFalse(result["modified"])
+                self.assertEqual(reader.call_count,1)
+                self.assertIn("error",self._request(json.dumps(payload).encode()))
+                self.assertEqual(reader.call_count,1)
+            self.assertIn("error",self._request(json.dumps({
+                "action":"readonly_prepare","plan_id":str(uuid.uuid4()),
+                "device_id":self.device,"operation":"git.fetch",
+                "target":"nexo-commander"}).encode()))
+
+
 if __name__=="__main__":
     unittest.main()

@@ -1,0 +1,17 @@
+# Experimental NEXO read-only executor image; NOT the production proof broker.
+# Deployment requires a separate owner-approved window and a read-only repo bind.
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir webauthn==2.6.0 \
+    && mkdir -p /etc/nexo /run/nexo-maintenance /var/lib/nexo-maintenance
+COPY scripts/nexo_owner_proof.py scripts/nexo_maintenance_broker.py scripts/nexo_readonly_exec.py ./
+# Still root for the pinned PUBLIC key; all Linux caps must be removed at runtime.
+# MUST run with --network none --read-only and repo bind mounted read-only.
+USER 0
+CMD ["python","-u","nexo_maintenance_broker.py"]
