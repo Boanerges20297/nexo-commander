@@ -37,14 +37,14 @@ def bridge(job):
         return {"error":"Maintenance proof jobs cannot use paths"}
     op=job["operation"]
     if op=="broker_prepare":
-        if not all(_uuid(job.get(field)) for field in ("plan_id","device_id")):
+        if not all(_uuid(job.get(field)) for field in ("plan_id","broker_device_id")):
             return {"error":"Invalid maintenance plan or device"}
         operation,target=job.get("requested_operation"),job.get("target")
         if not isinstance(operation,str) or not isinstance(target,str) or (
                 operation,target) not in SCOPES:
             return {"error":"Maintenance scope refused"}
         query={"action":"prepare","plan_id":job["plan_id"],
-               "device_id":job["device_id"],
+               "device_id":job["broker_device_id"],
                "operation":operation,"target":target}
     else:
         if not _uuid(job.get("challenge_id")) or not isinstance(job.get("response"),dict):
