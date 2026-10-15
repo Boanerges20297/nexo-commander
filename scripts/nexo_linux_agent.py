@@ -15,6 +15,11 @@ def scoped(raw):
     if not isinstance(raw,str) or len(raw)>240:raise ValueError('Invalid path')
     p=pathlib.PurePosixPath(raw.replace('\\','/'))
     if p.is_absolute() or any(x in ('..',) or x.startswith('.') or x.lower() in DENIED for x in p.parts):raise ValueError('Path not allowed')
+    # Explicit workspace prefix keeps production code read-only.
+    if p.parts and p.parts[0]=='workspace':
+        from nexo_linux_workspace import ROOT as WORKSPACE, target
+        if len(p.parts)==1:return WORKSPACE.resolve(strict=True)
+        return target('/'.join(p.parts[1:]))
     path=(ROOT/pathlib.Path(*p.parts)).resolve()
     if not path.is_relative_to(ROOT):raise ValueError('Outside NEXO root')
     return path
@@ -35,7 +40,9 @@ def handle(job):
         for base,dirs,files in os.walk(path,followlinks=False):
             dirs[:]=[d for d in dirs if not d.startswith('.') and d.lower() not in DENIED and not (pathlib.Path(base)/d).is_symlink()]
             for name in files:
-                if query in name.lower() and not name.startswith('.') and not (pathlib.Path(base)/name).is_symlink():matches.append(str((pathlib.Path(base)/name).relative_to(ROOT)))
+                if query in name.lower() and not name.startswith('.') and not (pathlib.Path(base)/name).is_symlink():
+                    rel=str((pathlib.Path(base)/name).relative_to(path))
+                    matches.append(('workspace/' if str(job.get('path','')).startswith('workspace') else '')+rel)
                 if len(matches)>=limit:return {'matches':matches}
         return {'matches':matches}
     if op=='run_process':
@@ -49,12 +56,15 @@ def handle(job):
         timeout=min(12,max(1,int(job.get('timeout_seconds',10))))
         result=subprocess.run(argv,cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/bin:/bin','HOME':'/nonexistent','GIT_CONFIG_NOSYSTEM':'1'})
         return {'exit_code':result.returncode,'stdout':result.stdout[:12000],'stderr':result.stderr[:2000]}
-    if op=='write_text':
-        from nexo_linux_workspace import write_text
-        return write_text(job.get('path',''),job.get('content'),job.get('expected_sha256'))
-    if op=='patch_text':
+    if op in ('write_text','patch_text'):
+        raw=job.get('path','')
+        if not isinstance(raw,str) or not raw.startswith('workspace/'):
+            raise ValueError('Linux writes require workspace/ path')
+        relative=raw[len('workspace/'):]
         from nexo_linux_workspace import target,write_text
-        file=target(job.get('path',''))
+        if op=='write_text':
+            return write_text(relative,job.get('content'),job.get('expected_sha256'))
+        file=target(relative)
         if not file.is_file():raise ValueError('File unavailable')
         data=file.read_bytes()
         if len(data)>1_000_000:raise ValueError('File too large')
@@ -63,7 +73,7 @@ def handle(job):
         original=data.decode('utf-8')
         find=job.get('find');replace=job.get('replace')
         if not isinstance(find,str) or not find or not isinstance(replace,str) or original.count(find)!=1:raise ValueError('Patch must match exactly once')
-        return write_text(job.get('path',''),original.replace(find,replace,1),actual)
+        return write_text(relative,original.replace(find,replace,1),actual)
     return {'error':'Operation unavailable on Linux agent'}
 def main():
     state=json.loads(CFG.read_text())
