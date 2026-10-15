@@ -110,6 +110,29 @@ async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int =
     )
 
 
+@mcp.tool()
+def request_task_approval(device_id: str, task_id: str, description: str,
+                          operations: list[str], valid_minutes: int = 15) -> dict[str, object]:
+    """Request a human decision at the owner-only approval website.
+
+    This does NOT authorize any operation. Only the authenticated owner can
+    approve a pending task in a separate browser session.
+    Allowed operations for now: write_text, patch_text, run_process.
+    Destructive operations are deliberately unavailable via this route.
+    """
+    from approval_portal import queue_request
+    if MODE != "oauth":
+        return {"error":"Owner portal requires OAuth mode"}
+    return queue_request(device_id=device_id,task_id=task_id,
+                         description=description,operations=operations,
+                         valid_minutes=valid_minutes)
+
+
+if MODE == "oauth":
+    from approval_portal import attach
+    attach(mcp)
+
+
 if __name__ == "__main__":
     mcp.run(transport="http", host="0.0.0.0", port=8000,
             stateless_http=True, json_response=True)
