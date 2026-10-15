@@ -113,12 +113,8 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
                 not all(isinstance(a,str) and 0 < len(a) <= 2000 and "\x00" not in a for a in argv)):
             return {"error":"Argumentos do processo invalidos"}
         if (not isinstance(workdir,str) or len(workdir)>240 or
-                isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=12):
+                isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=20):
             return {"error":"Diretorio ou timeout invalido"}
-    if operation=="run_process":
-        from process_policy import approved
-        if not approved(argv):
-            return {"error":"Command requires a separate privileged-execution approval broker"}
     if operation=="read_text":
         start=kwargs.get("start_line",1)
         if not isinstance(start,int) or isinstance(start,bool) or start<1:
@@ -138,6 +134,19 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     platform=str(identity.get("platform","")).casefold()
     if platform not in ("linux","windows"):
         return {"error":"Unsupported device platform"}
+    if operation=="run_process":
+        from process_policy import approved, approved_windows_django_test
+        exact_django_test=approved_windows_django_test(
+            argv,kwargs.get("workdir",""),platform)
+        diagnostic=approved(argv,platform=platform)
+        if not diagnostic and not exact_django_test:
+            return {"error":"Comando fora da lista permitida. Para Django no STI: "
+                            "somos-o-enigma-web, modulo tests.test_*, "
+                            "--settings=config.settings.test --noinput. "
+                            "O controle local 'nexo control on' tambem e obrigatorio."}
+        if not exact_django_test and kwargs.get("timeout_seconds",10)>12:
+            return {"error":"Diagnosticos comuns usam timeout maximo de 12s"}
+
     if operation in BROKER_OPS:
         if platform!="linux" or identity.get("name")!="bta":
             return {"error":"Maintenance owner-proof bridge is VPS-only"}
