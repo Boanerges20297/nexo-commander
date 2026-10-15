@@ -49,7 +49,7 @@ async def read_file(path: str, device_id: str = "", start_line: int = 1) -> dict
     Caminho relativo obtido em list_files. Ate 14KB por trecho. start_line inicia em 1.
     Nunca escreve, edita, remove ou executa comandos.
     """
-    from readonly_jobs import queue_and_wait
+    from file_jobs import queue_and_wait
     return await asyncio.to_thread(queue_and_wait,"read_text",path,device_id,start_line=start_line)
 
 @mcp.tool()
