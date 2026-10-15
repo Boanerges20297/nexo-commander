@@ -255,7 +255,12 @@ def main():
         init(db)
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
             listener.bind(str(SOCKET))
-            os.chown(SOCKET,0,gid)
+            # systemd launches User=root, Group=nexo-agent. The socket
+            # inherits precisely this owner/group. Refuse an unexpected
+            # identity instead of requiring CAP_CHOWN to fix it.
+            bound=SOCKET.stat()
+            if bound.st_uid!=0 or bound.st_gid!=gid:
+                raise PermissionError("Wrong protected broker socket identity")
             os.chmod(SOCKET,0o660)
             listener.listen(4)
             try:
