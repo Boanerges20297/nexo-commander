@@ -1,4 +1,4 @@
-"""NEXO Notebook Agent v0.1: VPN heartbeat ONLY (no remote commands).
+"""NEXO Notebook Agent v0.2: VPN presence and strictly scoped read-only files.
 
 Run once for enrollment/diagnostics: python nexo_agent.py --once
 Run continuously: pythonw.exe nexo_agent.py --loop
@@ -15,10 +15,12 @@ import socket
 import sys
 import time
 from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from readonly import perform
 from urllib.error import HTTPError, URLError
 import uuid
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ENDPOINT = "http://10.8.0.1:18767"
 HOME = Path(os.environ.get("LOCALAPPDATA",str(Path.home()))) / "NEXO"
 CONFIG = HOME / "agent.json"
@@ -56,7 +58,7 @@ def post(path,payload,secret=None):
     headers={"Content-Type":"application/json","Accept":"application/json"}
     if secret:
         headers["Authorization"]="Bearer "+secret
-    req=Request(ENDPOINT+path,data=json.dumps(payload).encode("utf-8"),headers=headers,method="POST")
+    req=Request(ENDPOINT+path,data=json.dumps(payload,ensure_ascii=False).encode("utf-8"),headers=headers,method="POST")
     with urlopen(req,timeout=6) as response:
         return response.status,json.load(response)
 
@@ -87,6 +89,23 @@ def cycle(state,log):
         return True
     return False
 
+def poll_readonly(state,log):
+    headers={"Authorization":"Bearer "+state["secret"],"Accept":"application/json"}
+    query=urlencode({"device_id":state["device_id"]})
+    req=Request(ENDPOINT+"/v1/jobs/next?"+query,headers=headers,method="GET")
+    with urlopen(req,timeout=6) as response:
+        task=json.load(response).get("job")
+    if task is None:
+        return
+    job=task.get("job_id","")
+    operation=task.get("operation","")
+    path=task.get("path","")
+    # Explicit dispatch, never execute dynamic shell/process instructions.
+    result=perform(operation,path)
+    post("/v1/jobs/result",{"device_id":state["device_id"],
+                            "job_id":job,"result":result},state["secret"])
+    log.info("Read-only request completed: %s",operation)
+
 def main():
     parser=argparse.ArgumentParser()
     group=parser.add_mutually_exclusive_group(required=True)
@@ -112,18 +131,23 @@ def main():
         except OSError:
             log.info("NEXO Notebook Agent already running; exiting duplicate")
             return 0
-    log.info("NEXO Notebook Agent %s started (heartbeat-only)",VERSION)
+    log.info("NEXO Notebook Agent %s started (presence + scoped read-only)",VERSION)
+    next_pulse=0.0
     while True:
         try:
-            cycle(state,log)
+            if time.monotonic()>=next_pulse:
+                cycle(state,log)
+                next_pulse=time.monotonic()+60
+            if args.loop and state.get("enrolled"):
+                poll_readonly(state,log)
         except (HTTPError,URLError,TimeoutError,OSError,ValueError) as exc:
             code=getattr(exc,"code",None)
-            log.warning("Private gateway unavailable or rejected heartbeat: %s",code or type(exc).__name__)
+            log.warning("Private agent channel unavailable: %s",code or type(exc).__name__)
             if args.once:
                 return 1
         if args.once:
             return 0
-        time.sleep(60)
+        time.sleep(3)
 
 if __name__=="__main__":
     raise SystemExit(main())
