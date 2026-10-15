@@ -67,7 +67,11 @@ def windows_desktop() -> Path:
     try:
         return Path(result.value)
     finally:
-        ctypes.windll.ole32.CoTaskMemFree(ctypes.cast(result, ctypes.c_void_p))
+        # Explicit pointer-sized argument prevents truncation on Windows x64.
+        free = ctypes.windll.ole32.CoTaskMemFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = None
+        free(ctypes.cast(result, ctypes.c_void_p))
 
 
 ROOT = windows_desktop() / "Projetos"
