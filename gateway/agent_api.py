@@ -22,7 +22,7 @@ def _inside_vpn(request: Request) -> bool:
 async def health(request: Request):
     if not _inside_vpn(request) and request.client.host != "127.0.0.1":
         return JSONResponse({"error":"private network only"}, status_code=403)
-    return JSONResponse({"status":"ok","service":"nexo-agent-hub","version":"0.1.0"})
+    return JSONResponse({"status":"ok","service":"nexo-agent-hub","version":"0.2.0"})
 
 async def enroll(request: Request):
     if not _inside_vpn(request) or not ALLOW_FIRST_ENROLL:
