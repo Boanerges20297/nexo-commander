@@ -46,3 +46,20 @@ O servidor OAuth foi preparado usando o FastMCP e verifica a identidade exclusiv
 
 ## Regra de seguranca
 Nenhum acesso a terminal, arquivos, Git ou maquinas foi publicado. Integracao no ChatGPT normal (sem Work/Codex) e consumo de franquia **ainda precisam ser demonstrados por teste real**. A publicacao so pode ocorrer apos validar autenticação e TLS.
+
+## Canal privado WireGuard (usuario unico)
+
+O unico proprietario NEXO e o titular da conta GitHub autorizada pelo OAuth. O peer WireGuard `boanerges` e atualmente `10.8.0.2`, e permanece independente dos agentes (STI/notebook). Os peers `valentim` e `mariano` nao recebem autorizacao para acesso NEXO. Nao reutilizar a mesma identidade/chave WireGuard em dois dispositivos **simultaneamente**; agentes futuros podem ter peers separados, sempre pertencentes ao mesmo proprietario.
+
+O NEXO so ingressa na rede do `wg-easy` mediante overlay explicito `compose.vpn.yaml`. Esse overlay fornece endereco interno `172.16.4.20`. O script separado adiciona somente DNAT de origem `10.8.0.2` para `10.8.0.1:18766`; ele NAO modifica `VPN_RESTRICTED`, outras regras ou peers. A aplicacao continua exigindo OAuth; **agentes NEXO ainda nao estao implementados**.
+
+Ativacao manual, mantendo os overlays anteriores OAuth e HTTPS:
+
+```bash
+cd /opt/nexo-commander
+docker compose --env-file /etc/nexo/oauth.env -f compose.yaml -f compose.oauth.yaml -f compose.https.yaml -f compose.vpn.yaml -p nexo-gateway up -d --no-build --no-deps
+sh scripts/nexo_wg_route.sh --check
+sh scripts/nexo_wg_route.sh --apply
+```
+
+Remocao apenas da rota NEXO: `sh scripts/nexo_wg_route.sh --remove`. Essa regra iptables nao e persistente a um restart do container `wg-easy` ate implementarmos reconciliacao; preservar esse limite na verificacao operacional. Nunca ampliar o source IP para a subrede VPN inteira.
