@@ -2,6 +2,8 @@
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 
@@ -27,6 +29,33 @@ class QueueApprovalTests(unittest.TestCase):
                                           content="hello", expected_sha256="NEW")
         self.assertIn("error", result)
         self.assertEqual(file_jobs.claim(self.device, self.secret), {})
+    def test_approved_job_does_not_leak_token_to_agent(self):
+        from task_approvals import issue
+        with file_jobs.db_open() as db:
+            token = issue(db, owner_verified=True, device_id=self.device,
+                          task_id="unit-task", operations=["write_text"])
+        result = []
+        worker = threading.Thread(target=lambda: result.append(
+            file_jobs.queue_and_wait("write_text", "workspace/ok.txt", self.device,
+                                     content="safe", expected_sha256="NEW",
+                                     approval_token=token, task_id="unit-task")))
+        worker.start()
+        job = {}
+        for _ in range(100):
+            job = file_jobs.claim(self.device, self.secret) or {}
+            if job:
+                break
+            time.sleep(0.02)
+        self.assertTrue(job, "No queued job found")
+        self.assertNotIn(token, repr(job))
+        self.assertNotIn("approval_token", repr(job))
+        self.assertNotIn("task_id", repr(job))
+        self.assertTrue(file_jobs.complete(self.device, self.secret,
+                                           job["job_id"], {"ok": True}))
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result[0]["ok"], True)
+
     def test_run_denied_without_approval(self):
         result = file_jobs.queue_and_wait("run_process", "", self.device,
                                           argv=["uname", "-a"], workdir="",
