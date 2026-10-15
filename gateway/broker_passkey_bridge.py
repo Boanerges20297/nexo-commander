@@ -58,7 +58,7 @@ async def begin(session_hash,plan_id):
             return {"error":"Too many outstanding owner challenges"}
     broker=await asyncio.to_thread(
         queue_and_wait,"broker_prepare","",OWNER_VPS_ID,
-        plan_id=plan["plan_id"],device_id=OWNER_VPS_ID,
+        plan_id=plan["plan_id"],broker_device_id=OWNER_VPS_ID,
         requested_operation=plan["operation"],target=plan["target"])
     if not isinstance(broker,dict) or "error" in broker:
         return {"error":broker.get("error","Broker unavailable") if isinstance(broker,dict)
