@@ -82,7 +82,7 @@ def queue_request(*, device_id, task_id, description, operations, valid_minutes=
         or not isinstance(operations, list) or not operations
         or any(not isinstance(op, str) for op in operations)
         or len(set(operations)) != len(operations)
-        or not set(operations) <= MUTATING
+        or not set(operations) <= (MUTATING - {"run_process"})
         or type(valid_minutes) is not int or not 1 <= valid_minutes <= 60):
         return {"error": "Invalid request scope"}
     try:
@@ -203,7 +203,7 @@ def _layout(content):
 :root{color-scheme:dark}body{font:16px system-ui,Arial;background:#0e1423;color:#eaf0ff;max-width:640px;margin:auto;padding:22px}
 article{border:1px solid #3b4962;border-radius:15px;padding:18px;margin:17px 0;background:#162035}
 button,.button{display:inline-block;background:#4876ea;color:white;border:0;padding:13px 17px;border-radius:9px;font-weight:650;cursor:pointer;text-decoration:none;font-size:15px}
-.danger{background:#8a3442}.muted{color:#b6c0d4}.row{display:flex;gap:8px;flex-wrap:wrap}h1{font-size:27px}small{color:#b6c0d4}
+.danger{background:#8a3442}.muted{color:#b6c0d4}.row{display:flex;gap:8px;flex-wrap:wrap}h1{font-size:27px}small{color:#b6c0d4}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#0e1423;border-radius:8px}
 </style></head><body><h1>🔐 Autorizações NEXO</h1>""" + content + "</body></html>"
 
 
@@ -254,6 +254,41 @@ def owner_dashboard(db,csrf):
                         "<p>Validade após aprovação: "+str(minutes)+" min</p><div class='row'>"
                         +_form(req_id,"approve",csrf,"Autorizar")
                         +_form(req_id,"reject",csrf,"Recusar","danger")+"</div></article>")
+    # One-time commands are never converted into a reusable process grant.
+    from command_requests import pending_for_owner, recent_for_owner, result as command_result
+    sections.append("<h2>Comandos aguardando autorização (execução única)</h2>")
+    command_pending = pending_for_owner(db)
+    if not command_pending:
+        sections.append("<p>Nenhum comando aguardando.</p>")
+    for rid, task, description, argv_raw, workdir, timeout, device in command_pending:
+        # Every argument is rendered in order and escaped before display.
+        visible = json.dumps(json.loads(argv_raw),ensure_ascii=False)
+        sections.append("<article><h3>"+_short(task)+"</h3><p>"+_short(description)+"</p>"
+                        "<p>Máquina: <strong>"+_short(device)+"</strong></p>"
+                        "<p>Argumentos exatos:</p><pre>"+_short(visible)+"</pre>"
+                        "<p>Diretório: <code>"+_short(workdir or "(padrão)")+"</code></p>"
+                        "<p>Timeout: "+str(timeout)+" segundos · apenas uma execução</p>"
+                        "<div class='row'>"
+                        +_form(rid,"approve",csrf,"Executar este comando (uma vez)")
+                        +_form(rid,"reject",csrf,"Recusar","danger")
+                        +"</div></article>")
+    sections.append("<h2>Comandos recentes</h2>")
+    recent = recent_for_owner(db)
+    if not recent:
+        sections.append("<p>Nenhuma execução recente.</p>")
+    for rid, task, argv_raw, status, job, device in recent:
+        info = command_result(db, rid)
+        state = info.get("status",status)
+        sections.append("<article><strong>"+_short(task)+"</strong><p>Máquina: "
+                        +_short(device)+"</p><pre>"+_short(argv_raw)+"</pre>"
+                        "<p>Estado: "+_short(state)+"</p>")
+        if state == "queued":
+            sections.append(_form(rid,"revoke",csrf,"Cancelar comando pendente","danger"))
+        if state == "done":
+            outcome = info.get("result",{})
+            preview = json.dumps(outcome,ensure_ascii=False)[:8000]
+            sections.append("<pre>"+_short(preview)+"</pre>")
+        sections.append("</article>")
     sections.append("<h2>Autorizações ativas</h2>")
     if not active:sections.append("<p>Nenhuma autorização ativa.</p>")
     for req_id,task,device,expiry in active:
@@ -319,6 +354,10 @@ def apply_action(db, *, action, request_id):
         request_id=str(uuid.UUID(request_id))
     except (TypeError,ValueError):
         return False
+    from command_requests import owner_action
+    command_action=owner_action(db,action=action,request_id=request_id)
+    if command_action is not None:
+        return command_action
     init(db)
     db.execute("BEGIN IMMEDIATE")
     row=db.execute("""SELECT device_id,task_id,operations,valid_minutes,status,expires
