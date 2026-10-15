@@ -12,6 +12,8 @@ $env:GIT_TERMINAL_PROMPT='0'
 if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel sincronizar a main do NEXO.' }
 & python -m unittest discover -s (Join-Path $source 'tests') -p 'test_readonly_security.py'
 if ($LASTEXITCODE -ne 0) { throw 'Testes de seguranca nao passaram: agente antigo mantido.' }
+& python -m unittest discover -s (Join-Path $source 'tests') -p 'test_project_files.py'
+if ($LASTEXITCODE -ne 0) { throw 'Testes de sandbox/backup nao passaram: agente antigo mantido.' }
 $python = (& python -c 'import sys; print(sys.executable)').Trim()
 $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
 if (-not (Test-Path $pythonw) -or -not (Test-Path $script)) {
