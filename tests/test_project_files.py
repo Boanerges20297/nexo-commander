@@ -57,6 +57,21 @@ class ScopedProjectFiles(unittest.TestCase):
         self.assertIn("error",files.write_text("app/new.py","print(2)","NEW"))
         self.assertIn("error",files.write_text("secret.py","malicious","NEW"))
 
+    def test_canonical_root_alias_before_saving(self):
+        # Simulate Windows' BOANER~3 vs Boanerges spelling difference:
+        # ROOT is lexically different but resolves to the very same folder.
+        alias=self.root.parent/"alias"
+        alias.mkdir()
+        files.ROOT=alias/".."/"Projetos"
+        digest=files.read_text("app/main.py")["sha256"]
+        result=files.patch_text("app/main.py",'"old"','"alias"',digest)
+        self.assertTrue(result.get("ok"),result)
+        self.assertEqual(result["path"],"app/main.py")
+        self.assertEqual(files.cleanup_backups()["count"],1)
+        self.assertEqual((self.root/"app"/"main.py").read_text(encoding="utf-8"),
+                         'print("alias")\\n'.replace('\\\\n','\\n'))
+        self.assertIn("error",files.write_text("../outside.py","bad","NEW"))
+
     def test_no_more_than_two_backups_per_file(self):
         for i in range(7):
             hash0=files.read_text("app/main.py")["sha256"]
