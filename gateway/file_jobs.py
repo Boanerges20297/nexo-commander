@@ -46,13 +46,14 @@ def authenticate(db, device_id, secret):
 
 
 def pick_device(wanted):
-    found=[d for d in list_devices() if d["status"]=="online"]
+    # Do not route Desktop/Projetos operations to legacy NEXO/source agents.
+    found=[d for d in list_devices() if d["status"]=="online" and str(d.get("agent_version","")).startswith("0.3.")]
     if wanted:
         if not any(d["id"]==wanted for d in found):
-            raise ValueError("Dispositivo inexistente ou offline")
+            raise ValueError("Dispositivo offline ou agente anterior a 0.3.0")
         return wanted
     if len(found)!=1:
-        raise ValueError("Informe device_id de um dispositivo online em list_devices")
+        raise ValueError("Necessario agente Windows 0.3.0 online em list_devices")
     return found[0]["id"]
 
 
