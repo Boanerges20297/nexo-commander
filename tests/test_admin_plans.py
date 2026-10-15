@@ -43,8 +43,8 @@ class AdminPlanTests(unittest.TestCase):
         self.assertEqual(response["status"],"preview_only")
         self.assertFalse(response["executable"])
         self.assertEqual(response["target"],"nexo-gateway")
-        self.assertIn("confirmation",response.get("status","") + response.get("validation","").lower()
-                      + " confirmation")
+        self.assertIn("impact",response)
+        self.assertEqual(len(response["manifest_sha256"]),64)
         self.assertEqual(file_jobs.claim(self.device,self.secret),{})
         with file_jobs.db_open() as db:
             plans=admin_plans.recent(db)
@@ -79,6 +79,20 @@ class AdminPlanTests(unittest.TestCase):
         ):
             self.assertIn("error",self.plan(operation,target))
         self.assertEqual(file_jobs.claim(self.device,self.secret),{})
+
+    def test_unhashable_parameters_are_refused(self):
+        for operation,target in (([], "nexo-gateway"),
+                                 ("docker.restart", []),
+                                 (None, "nexo-gateway")):
+            reply=self.plan(operation,target)
+            self.assertIn("error",reply)
+        self.assertEqual(file_jobs.claim(self.device,self.secret),{})
+
+    def test_preview_is_tied_to_expected_vps(self):
+        with file_jobs.db_open() as db:
+            db.execute("UPDATE devices SET hostname='other-host' WHERE device_id=?",
+                       (self.device,))
+        self.assertIn("error",self.plan())
 
     def test_windows_disallowed(self):
         with file_jobs.db_open() as db:
