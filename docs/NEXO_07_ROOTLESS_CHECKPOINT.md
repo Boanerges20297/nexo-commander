@@ -1,0 +1,52 @@
+# NEXO 0.7 — migração rootless do agente Linux (checkpoint de pré-instalação)
+
+## Situação
+
+O código foi preparado e validado em staging, **mas a migração ainda NÃO foi ativada na VPS**. O conector Remote Desktop Commander recusou o comando de criação da identidade Linux `nexo-agent`. O administrador deverá executar a instalação diretamente no console autorizado da VPS. Não contornar as regras do conector usando um shell genérico, tarefas do Docker ou outro canal indireto.
+
+Staging isolado: `/opt/nexo-releases/rootless-20261015`.
+
+## Divisão proposta
+
+- `nexo-linux-agent.service`: usuário sem privilégios `nexo-agent`, não pertence a `docker` nem `sudo`. Arquivos de credenciais carregados apenas por `LoadCredential=agent.json:/etc/nexo/linux-agent.json` do systemd, sem alteração no segredo `root:root 0600`.
+- Workspace `/var/lib/nexo/workspace`: conteúdo atual, histórico e backups preservados. Uma cópia root-only é criada em `/root/nexo-varlib-pre-rootless-20261015` antes da migração. A propriedade da árvore de dados muda para `nexo-agent` mantendo modos existentes e sem excluir arquivos.
+- `nexo-readonly-observer.service`: observador isolado com privilégios root para consultas fixas de inventário Docker e últimas 20 linhas do log do agente; socket Unix `/run/nexo-observer/observer.sock` com identificação do usuário por `SO_PEERCRED`, grupo `nexo-agent` e modos restritivos. Recusa shell, `docker exec/stop/rm`, serviço arbitrário, argumentos desconhecidos e modificações.
+- Chamadas `systemctl is-active/is-enabled`, `git`, `uname` e `python3 --version` continuam pelo processo sem root, com argumentos exatos. Consultas Docker/journal seguem para o observador apenas após validação local no agente.
+- Gateway `0.7.0-preview.1`, hub, demais containers, VPN, peers e demais projetos permanecem sem alterações.
+
+**Limites:** o observador ainda roda como root e tem acesso ao Docker daemon para consultas fixas. Isso reduz a superfície do agente de rede, mas não fornece isolamento perfeito nem habilita operações administrativas destrutivas. A implementação de manutenção privilegiada ainda requer confirmação independente do dono por ação e alvo, validação de replay, broker próprio e homologação.
+
+## Pré-requisitos observados na VPS
+
+- `/etc/nexo/linux-agent.json` é `root:root 0600`;
+- `/var/lib/nexo` e workspace eram `root:root 0700`, com dois arquivos de teste e backups 0600;
+- agente systemd usava `User=root`, com duas drop-ins anteriores (`10-approval-release`, `20-diagnostics-20261015`);
+- daemon Docker expõe socket `root:docker 0660`, que **não** será concedido ao agente.
+- Binários `/usr/sbin/useradd`, `/usr/sbin/runuser`, `/usr/bin/systemctl` e Python3 precisam existir.
+
+## Aplicação manual, somente no terminal autorizado da VPS
+
+```bash
+sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --apply
+```
+
+Ler o escopo e confirmar digitando `NEXO ROOTLESS`. O instalador faz preflight, cria a conta isolada, copia os dados, instala e testa o observador, migra o workspace, ativa a drop-in systemd rootless e verifica UID **real** do processo, serviço, socket, acesso à pasta e impossibilidade de ler o segredo antigo. Ao falhar depois do início da ativação, executa rollback para o agente root anterior preservando conteúdo. O backup jamais é excluído automaticamente.
+
+Verificação independente (após aplicar):
+
+```bash
+sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --check
+```
+
+Rollback por decisão do proprietário:
+
+```bash
+sudo python3 /opt/nexo-releases/rootless-20261015/scripts/install_nexo_rootless.py --rollback
+```
+
+Confirmação: `NEXO ROLLBACK`. Restaura a configuração anterior do serviço, dono root na árvore de workspace, para observador, mas preserva dados e cópia histórica. Se houver qualquer falha, não relançar comandos repetidamente sem examinar o estado.
+
+## Validação
+
+- O staging já passou em 70 testes Python no contêiner NEXO isolado, incluindo autenticação local `SO_PEERCRED`, recusa de Docker privilegiado, limites de requisição e configuração de credenciais.
+- Não ocorreu teste real com o usuário `nexo-agent` na VPS porque a criação da conta foi recusada pelo conector. Portanto o status permanece **preparado, não implantado**.
