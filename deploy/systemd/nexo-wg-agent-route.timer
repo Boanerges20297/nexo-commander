@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore NEXO Notebook agent hub VPN ingress after WireGuard restart
+
+[Timer]
+OnBootSec=90s
+OnCalendar=*:0/1
+AccuracySec=10s
+Persistent=false
+Unit=nexo-wg-agent-route.service
+
+[Install]
+WantedBy=timers.target
