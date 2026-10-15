@@ -125,6 +125,19 @@ def check():
     user=systemctl("show","-p","User","--value","nexo-linux-agent.service")
     if user!=IDENTITY:
         raise RuntimeError("Agent is not running as dedicated user: "+user)
+    # Verify the process identity, not only a declarative systemd setting.
+    pid_text=systemctl("show","-p","MainPID","--value","nexo-linux-agent.service")
+    if not pid_text.isdecimal() or int(pid_text)<=1:
+        raise RuntimeError("Agent has no live process")
+    try:
+        status=Path("/proc")/pid_text/"status"
+        uid_line=next(line for line in status.read_text().splitlines()
+                      if line.startswith("Uid:"))
+        live_uid=int(uid_line.split()[1])
+    except (OSError, StopIteration, ValueError) as exc:
+        raise RuntimeError("Unable to verify live agent UID") from exc
+    if live_uid!=account.pw_uid:
+        raise RuntimeError("Live agent still has elevated privileges")
     start=systemctl("show","-p","ExecStart","--value","nexo-linux-agent.service")
     if str(RELEASE/"scripts/nexo_linux_agent.py") not in start:
         raise RuntimeError("Wrong agent executable")
