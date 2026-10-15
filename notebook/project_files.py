@@ -12,7 +12,6 @@ import hmac
 import os
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import stat
 import time
 import uuid
@@ -22,6 +21,12 @@ MAX_WRITE_BYTES = 64 * 1024
 READ_BYTES = 14 * 1024
 MAX_PATCH_BYTES = 12 * 1024
 MAX_LIST = 100
+# NVMe limits: private non-OneDrive backups, 2 per file, 72 hours, 20 MiB total.
+BACKUP_MAX_VERSIONS = 2
+BACKUP_TTL_SECONDS = 72 * 3600
+BACKUP_MAX_BYTES = 20 * 1024 * 1024
+BACKUP_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "NEXO" / "backups"
+BACKUP_FILE_RE = re.compile(r"^(?P<key>[0-9a-f]{64})_(?P<stamp>[0-9]{13})_(?P<uid>[0-9a-f]{32})\\.bak$")
 EXTENSIONS = frozenset({
     ".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini",
     ".csv", ".sql", ".js", ".jsx", ".ts", ".tsx", ".php", ".css",
@@ -206,23 +211,73 @@ def _check_expected(target: Path, expected: str) -> bytes | None:
     return None
 
 
+def _backup_key(target: Path) -> str:
+    relative = target.relative_to(ROOT).as_posix().casefold()
+    return hashlib.sha256(relative.encode("utf-8")).hexdigest()
+
+
+def cleanup_backups(*, new_key: str = "", incoming_bytes: int = 0) -> dict:
+    """Only delete NEXO-generated backups, max 2/path, 72h, 20MiB total.
+
+    Before backup creation reserve a file slot and disk space, so the cap
+    also applies in the middle of a write.
+    """
+    history = BACKUP_ROOT
+    if not history.exists():
+        return {"count": 0, "bytes": 0}
+    if not history.is_dir() or junction(history):
+        raise Refused("Diretorio de backup NEXO nao e seguro")
+    if incoming_bytes < 0 or incoming_bytes > BACKUP_MAX_BYTES:
+        raise Refused("Backup maior que limite permitido")
+    entries = []
+    for path in history.iterdir():
+        match = BACKUP_FILE_RE.fullmatch(path.name)
+        if not match or not path.is_file() or junction(path):
+            continue
+        entries.append((path, match.group("key"), int(match.group("stamp")), path.stat().st_size))
+    entries.sort(key=lambda item: (item[2], item[0].name), reverse=True)
+    now_ms = int(time.time() * 1000)
+    kept = []
+    versions = {}
+    for entry in entries:
+        path, key, stamp, size = entry
+        allowed = BACKUP_MAX_VERSIONS - (1 if key == new_key else 0)
+        if (stamp > now_ms + 60_000 or now_ms - stamp > BACKUP_TTL_SECONDS * 1000
+                or versions.get(key, 0) >= allowed):
+            path.unlink()
+            continue
+        versions[key] = versions.get(key, 0) + 1
+        kept.append(entry)
+    used = sum(entry[3] for entry in kept)
+    while used + incoming_bytes > BACKUP_MAX_BYTES and kept:
+        oldest = kept.pop()
+        oldest[0].unlink()
+        used -= oldest[3]
+    if used + incoming_bytes > BACKUP_MAX_BYTES:
+        raise Refused("Limite global de backups NEXO excedido")
+    return {"count": len(kept), "bytes": used}
+
+
 def _atomic_save(target: Path, before: bytes | None, payload: bytes) -> dict:
     if len(payload)>MAX_FILE_BYTES or b"\x00" in payload:
         raise Refused("Conteudo maior que 1 MB ou binario")
     backup = None
     temp = target.parent / ("_nexo_tmp_" + uuid.uuid4().hex + ".tmp")
     try:
-        # The repository / Desktop/Projetos can never contain an agent credential.
+        # Keep backups outside Desktop: no OneDrive sync or clutter in projects.
         if before is not None:
-            history = ROOT / "_nexo_backups"
+            history = BACKUP_ROOT
             if junction(history):
                 raise Refused("Pasta de backups nao pode ser um link")
-            history.mkdir(exist_ok=True)
-            backup = history / (time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex + ".bak")
-            with open(backup,"xb") as h:
+            history.mkdir(parents=True, exist_ok=True)
+            key = _backup_key(target)
+            cleanup_backups(new_key=key, incoming_bytes=len(before))
+            backup = history / (f"{key}_{int(time.time()*1000):013d}_{uuid.uuid4().hex}.bak")
+            with open(backup, "xb") as h:
                 h.write(before)
                 h.flush()
                 os.fsync(h.fileno())
+            cleanup_backups()
         with open(temp,"xb") as h:
             h.write(payload)
             h.flush()
