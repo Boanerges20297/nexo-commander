@@ -74,3 +74,29 @@ def revoke(db, token):
     digest = hashlib.sha256(token.encode()).hexdigest()
     return db.execute("UPDATE nexo_approvals SET revoked=1 WHERE token_hash=?",
                       (digest,)).rowcount
+
+def active_task(db, *, device_id, operation):
+    """Resolve one unique owner-issued active grant without exposing its token.
+
+    This supports MCP clients with an older published schema. Multiple matching
+    tasks are deliberately ambiguous and therefore denied.
+    """
+    if operation not in MUTATING:
+        return None
+    init(db)
+    rows = db.execute("""SELECT task_id, operations FROM nexo_approvals
+                         WHERE device_id=? AND revoked=0 AND consumed=0
+                           AND destructive=0 AND expires_at>?""",
+                      (device_id, int(time.time()))).fetchall()
+    matching = [task for task, ops in rows if operation in ops.split(",")]
+    return matching[0] if len(matching) == 1 else None
+
+
+def revoke_task(db, *, device_id, task_id):
+    """Revoke all grants for one named task on a specific machine."""
+    if not device_id or not task_id:
+        raise ValueError("Task and device required")
+    init(db)
+    return db.execute("""UPDATE nexo_approvals SET revoked=1
+                         WHERE device_id=? AND task_id=? AND revoked=0""",
+                      (device_id, task_id)).rowcount
