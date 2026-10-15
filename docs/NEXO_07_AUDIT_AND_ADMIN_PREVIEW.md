@@ -51,3 +51,13 @@ Não há permissão para reiniciar, remover, alterar volumes, apagar dados, muda
 - Conectores MCP podem demorar a atualizar o schema; o painel web mantém o acesso à trilha.
 - Se houver erro, retornar o Gateway e o hub ao release 0.6.1 mantendo o volume SQLite e sem alterar o agente Linux.
 - O hub 0.6.1 ainda não registrava eventos de claim/complete. Para auditoria transacional correta, **Gateway e hub precisam executar a imagem nova** e compartilhar o mesmo volume SQLite.
+
+## Implantação verificada em 15/10/2026
+
+- Release em produção: `0.7.0-preview.1` em `nexo-gateway` e `nexo-agent-hub`, com as duas instâncias saudáveis e o **mesmo volume** `nexo-gateway_nexo_devices_state`. NEXO MCP ping confirmou a versão. Agente Linux systemd permanece ativo; VPS bta e STI01 aparecem online.
+- Suíte isolada: **76 testes concluídos com sucesso** usando a imagem compilada `nexo-gateway:0.7.0-preview.1`. Compose config passou antes da implantação.
+- Painel web `/approve` e auditoria `/approve/audit` retornaram HTTPS 200, certificado verificado. Sem cookie válido, a auditoria mostrou apenas o botão `Entrar com GitHub`, sem dados internos.
+- **Teste vivo sem execução:** criada a prévia `nexo07-preview-git-20261015`, alvo `git.fetch / nexo-commander`, estado `preview_only`, `executable=False`, manifesto SHA-256 `1725ec40dc64ce2447f9bfb111a84b8656d22f388225330b50f97c7eccebd453`. Não foi enviado comando ao agente nem alterado Git.
+- Auditoria viva após esse único evento: `{"ok": true, "events": 1}`; evento `admin_plan_prepared` registrado. Fluxo de `requested/approved/agent_claimed/agent_completed` testado integralmente na suíte, mas ainda **não revalidado por clique humano em produção após 0.7**.
+- A versão anterior `nexo-gateway:0.6.1` e o diretório `/opt/nexo-releases/diagnostics-20261015` são o caminho de rollback. Recriar **somente** Gateway e hub com as cinco overlays do release anterior, preservando volumes. Não remover peers WireGuard nem editar outros serviços.
+- Próximo checkpoint de segurança: retirar o poller Linux de root, definir broker mínimo de operações, canal autenticado local separado e confirmação independente para operações críticas antes de liberar qualquer execução administrativa.
