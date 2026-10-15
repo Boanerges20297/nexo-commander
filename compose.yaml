@@ -19,7 +19,7 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     volumes:
-      - nexo_oauth_state:/home/nexo/.fastmcp
+      - nexo_oauth_state:/home/nexo/.local
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64
