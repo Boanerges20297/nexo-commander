@@ -240,13 +240,17 @@ class BrokerSignatureTests(unittest.TestCase):
         self.assertIn("error",self.prove(second,signed2,now=now+1))
 
     def test_no_boolean_approval_or_execute_socket_action(self):
-        with socket.socketpair() as (one,two):
+        one,two=socket.socketpair()
+        try:
             two.sendall(json.dumps({"action":"approve","owner_verified":True,
               "challenge_id":str(uuid.uuid4())}).encode())
             two.shutdown(socket.SHUT_WR)
             with patch.object(broker,"peer_uid",return_value=999):
                 answer=broker.handle(one,999,self.db)
             self.assertIn("error",answer)
+        finally:
+            one.close()
+            two.close()
 
 
 if __name__=="__main__":
