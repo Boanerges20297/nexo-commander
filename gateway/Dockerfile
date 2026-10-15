@@ -6,9 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY gateway/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
-    && mkdir -p /home/nexo/.local/share/fastmcp \
-    && chown -R 10001:10001 /home/nexo
-COPY gateway/server.py gateway/auth.py ./
+    && mkdir -p /home/nexo/.local/share/fastmcp /data \
+    && chown -R 10001:10001 /home/nexo /data
+COPY gateway/server.py gateway/auth.py gateway/agent_api.py gateway/device_registry.py ./
 USER 10001:10001
-EXPOSE 8000
+EXPOSE 8000 8001
 CMD ["python", "server.py"]
