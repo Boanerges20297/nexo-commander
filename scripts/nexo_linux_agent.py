@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """NEXO Linux VPS agent: authenticated polling with bounded filesystem/process tasks."""
 import hashlib,json,os,pathlib,subprocess,time,urllib.parse,urllib.request
-CFG=pathlib.Path('/etc/nexo/linux-agent.json')
+def agent_config_path():
+    credentials_dir=os.environ.get("CREDENTIALS_DIRECTORY")
+    if credentials_dir:
+        return pathlib.Path(credentials_dir) / "agent.json"
+    if os.environ.get("NEXO_REQUIRE_CREDENTIALS")=="1":
+        raise RuntimeError("Protected systemd credentials missing")
+    return pathlib.Path("/etc/nexo/linux-agent.json")
+
+
+CFG=agent_config_path()
 API='http://172.16.4.21:8001'
 ROOT=pathlib.Path('/opt/nexo-commander').resolve()
 DENIED={'.env','.git','__pycache__','secrets','private','credentials'}
