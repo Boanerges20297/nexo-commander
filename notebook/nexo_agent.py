@@ -1,0 +1,114 @@
+"""NEXO Notebook Agent v0.1: VPN heartbeat ONLY (no remote commands).
+
+Run once for enrollment/diagnostics: python nexo_agent.py --once
+Run continuously: pythonw.exe nexo_agent.py --loop
+"""
+import argparse
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import platform
+import secrets
+import socket
+import sys
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import uuid
+
+VERSION = "0.1.0"
+ENDPOINT = "http://10.8.0.1:18767"
+HOME = Path(os.environ.get("LOCALAPPDATA",str(Path.home()))) / "NEXO"
+CONFIG = HOME / "agent.json"
+
+def setup_logging():
+    HOME.mkdir(parents=True,exist_ok=True)
+    logger=logging.getLogger("nexo-agent")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler=RotatingFileHandler(HOME/"agent.log",maxBytes=300_000,backupCount=2,encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+        logger.addHandler(logging.StreamHandler(sys.stdout))
+    return logger
+
+def load_config():
+    if CONFIG.is_file():
+        state=json.loads(CONFIG.read_text(encoding="utf-8"))
+        if not state.get("device_id") or not state.get("secret"):
+            raise RuntimeError("existing NEXO state is incomplete; no automatic replacement")
+        return state
+    state={"device_id":str(uuid.uuid4()),"secret":secrets.token_hex(32),"enrolled":False}
+    save_config(state)
+    return state
+
+def save_config(state):
+    HOME.mkdir(parents=True,exist_ok=True)
+    temp=CONFIG.with_suffix(".tmp")
+    with open(temp,"w",encoding="utf-8") as handle:
+        json.dump(state,handle)
+    os.replace(temp,CONFIG)
+
+def post(path,payload,secret=None):
+    headers={"Content-Type":"application/json","Accept":"application/json"}
+    if secret:
+        headers["Authorization"]="Bearer "+secret
+    req=Request(ENDPOINT+path,data=json.dumps(payload).encode("utf-8"),headers=headers,method="POST")
+    with urlopen(req,timeout=6) as response:
+        return response.status,json.load(response)
+
+def cycle(state,log):
+    hostname=socket.gethostname()
+    if not state["enrolled"]:
+        try:
+            code,_=post("/v1/enroll",{
+                "device_id":state["device_id"],"hostname":hostname,
+                "platform":"Windows","secret":state["secret"],
+            })
+            if code==201:
+                state["enrolled"]=True
+                save_config(state)
+                log.info("Device enrolled in private NEXO Gateway")
+        except HTTPError as exc:
+            if exc.code==409:
+                # The enrollment response may have been lost. Authenticate via heartbeat.
+                log.info("Enrollment exists; checking device credential")
+            else:
+                raise
+    code,_=post("/v1/heartbeat",{"device_id":state["device_id"],"version":VERSION},state["secret"])
+    if code==200:
+        if not state["enrolled"]:
+            state["enrolled"]=True
+            save_config(state)
+        log.info("Heartbeat acknowledged over WireGuard")
+        return True
+    return False
+
+def main():
+    parser=argparse.ArgumentParser()
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--once",action="store_true")
+    group.add_argument("--loop",action="store_true")
+    args=parser.parse_args()
+    if os.name!="nt":
+        print("NEXO Notebook Agent is for Windows",file=sys.stderr)
+        return 2
+    log=setup_logging()
+    state=load_config()
+    log.info("NEXO Notebook Agent %s started (heartbeat-only)",VERSION)
+    while True:
+        try:
+            cycle(state,log)
+        except (HTTPError,URLError,TimeoutError,OSError,ValueError) as exc:
+            code=getattr(exc,"code",None)
+            log.warning("Private gateway unavailable or rejected heartbeat: %s",code or type(exc).__name__)
+            if args.once:
+                return 1
+        if args.once:
+            return 0
+        time.sleep(60)
+
+if __name__=="__main__":
+    raise SystemExit(main())
