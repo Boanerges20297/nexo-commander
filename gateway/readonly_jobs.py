@@ -8,6 +8,7 @@ import os
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager, closing
 
 from device_registry import connection, list_devices, token_hash
 import hmac
@@ -16,19 +17,23 @@ LIMIT=24000
 DEADLINE=25
 ALLOWED=frozenset(("list_dir","read_text"))
 
+@contextmanager
 def _db():
-    db=connection()
-    db.execute("""CREATE TABLE IF NOT EXISTS readonly_jobs (
-        job_id TEXT PRIMARY KEY,
-        device_id TEXT NOT NULL,
-        operation TEXT NOT NULL,
-        path TEXT NOT NULL,
-        state TEXT NOT NULL,
-        created INTEGER NOT NULL,
-        payload TEXT,
-        completed INTEGER
-    )""")
-    return db
+    # sqlite3.Connection.__exit__ commits/rolls back but DOES NOT close it.
+    # The leaked handle prevents Windows from deleting the temporary test DB.
+    # Close explicitly on every path, including early returns and exceptions.
+    with closing(connection()) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS readonly_jobs (
+            job_id TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            path TEXT NOT NULL,
+            state TEXT NOT NULL,
+            created INTEGER NOT NULL,
+            payload TEXT,
+            completed INTEGER
+        )""")
+        yield db
 
 def authenticated(db, device_id, secret):
     record=db.execute(
