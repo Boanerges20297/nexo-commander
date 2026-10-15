@@ -26,3 +26,42 @@ Fonte canônica: `Boanerges20297/nexo-commander`, branch main.
 - Rodar testes com `docker run --network none` e `docker compose config --quiet` antes de implantar apenas o Gateway.
 - Validar saúde do Gateway, hub e MCP. O plug-in do ChatGPT pode precisar ser reconectado para expor as duas ferramentas novas.
 - O teste ponta a ponta de execução real exige um clique manual do proprietário e só está validado quando a tarefa estiver concluída no agente.
+
+## Marco 0.6.1 — diagnósticos seguros (15/10/2026)
+
+**Implantado na VPS BTA:** Gateway `nexo-gateway:0.6.1`, agente Linux a partir de
+`/opt/nexo-releases/diagnostics-20261015/scripts/nexo_linux_agent.py`.
+O systemd usa um drop-in isolado `20-diagnostics-20261015.conf` e conserva
+`10-approval-release.conf` para rollback. O `nexo-agent-hub` permaneceu
+na versão existente, sem reinício. Estado do agente `active`, Gateway
+`healthy`, SSL válido e `ping` MCP retornando 0.6.1.
+
+**Implementação:** `gateway/process_policy.py` exige listas exatas de
+argumentos; `scripts/nexo_linux_diagnostics.py` repete a verificação
+localmente. Adicionadas consultas somente leitura a
+`systemctl is-active/is-enabled nexo-linux-agent.service`,
+`journalctl --unit=nexo-linux-agent.service --lines=20 --no-pager --output=cat`,
+e `docker ps --filter name=nexo --format '{{.Names}} {{.Status}}'`.
+Git e versões existentes também usam a checagem exata. Nenhum
+`restart`, `stop`, `rm`, Docker exec ou shell foi liberado.
+
+**Proteções:** workdir padrão obrigatório para Docker/systemctl/journalctl;
+compatibilidade por plataforma; sem herança de ambiente de execução;
+timeout até 12 segundos e saída limitada; autorização única por comando.
+O agente continua operando como **root**, apesar de systemd endurecido:
+a lista exata reduz exposição, mas **não equivale a isolamento de
+privilégios**. Para equivalência com DC Remote será obrigatório
+um broker separado com privilégios mínimos e confirmação independente
+para ações destrutivas.
+
+**Testes:** 60 testes automatizados passaram no staging isolado
+(`docker run --network none`), `docker compose config --quiet` passou,
+código do agente compilou e processo do Gateway subiu saudável. Ainda
+depende de autorização explícita do proprietário para prova ponta a ponta
+de Docker pelo NEXO.
+
+**Rollback:** remover somente o drop-in `20-diagnostics-20261015.conf`,
+recarregar o systemd e reiniciar o serviço NEXO; restaurar Gateway 0.6.0
+usando o release `/opt/nexo-releases/command-approval-20261015` e
+a imagem `nexo-gateway:0.6.0`. Não apagar volumes, peers ou serviços
+de outros projetos.
