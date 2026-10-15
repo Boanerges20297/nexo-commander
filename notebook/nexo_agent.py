@@ -1,4 +1,4 @@
-"""NEXO Notebook Agent v0.2: VPN presence and strictly scoped read-only files.
+"""NEXO Notebook Agent v0.3: VPN presence and Desktop/Projetos file editing.
 
 Run once for enrollment/diagnostics: python nexo_agent.py --once
 Run continuously: pythonw.exe nexo_agent.py --loop
@@ -16,11 +16,11 @@ import sys
 import time
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
-from readonly import perform
+from project_files import perform, ensure_workspace, Refused
 from urllib.error import HTTPError, URLError
 import uuid
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 ENDPOINT = "http://10.8.0.1:18767"
 HOME = Path(os.environ.get("LOCALAPPDATA",str(Path.home()))) / "NEXO"
 CONFIG = HOME / "agent.json"
@@ -89,7 +89,7 @@ def cycle(state,log):
         return True
     return False
 
-def poll_readonly(state,log):
+def poll_file_job(state,log):
     headers={"Authorization":"Bearer "+state["secret"],"Accept":"application/json"}
     query=urlencode({"device_id":state["device_id"]})
     req=Request(ENDPOINT+"/v1/jobs/next?"+query,headers=headers,method="GET")
@@ -101,10 +101,11 @@ def poll_readonly(state,log):
     operation=task.get("operation","")
     path=task.get("path","")
     # Explicit dispatch, never execute dynamic shell/process instructions.
-    result=perform(operation,path)
+    safe_args={k:task[k] for k in ("content","expected_sha256","find","replace","start_line") if k in task}
+    result=perform(operation,path,**safe_args)
     post("/v1/jobs/result",{"device_id":state["device_id"],
                             "job_id":job,"result":result},state["secret"])
-    log.info("Read-only request completed: %s",operation)
+    log.info("Desktop/Projetos request completed: %s",operation)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -117,6 +118,7 @@ def main():
         return 2
     log=setup_logging()
     state=load_config()
+    ensure_workspace()
     # A second --loop process must not create duplicate heartbeats.
     instance_lock=None
     if args.loop:
@@ -131,7 +133,7 @@ def main():
         except OSError:
             log.info("NEXO Notebook Agent already running; exiting duplicate")
             return 0
-    log.info("NEXO Notebook Agent %s started (presence + scoped read-only)",VERSION)
+    log.info("NEXO Notebook Agent %s started (Desktop/Projetos only)",VERSION)
     next_pulse=0.0
     while True:
         try:
@@ -139,7 +141,7 @@ def main():
                 cycle(state,log)
                 next_pulse=time.monotonic()+60
             if args.loop and state.get("enrolled"):
-                poll_readonly(state,log)
+                poll_file_job(state,log)
         except (HTTPError,URLError,TimeoutError,OSError,ValueError) as exc:
             code=getattr(exc,"code",None)
             log.warning("Private agent channel unavailable: %s",code or type(exc).__name__)
