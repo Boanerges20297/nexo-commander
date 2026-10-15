@@ -26,7 +26,7 @@ BACKUP_MAX_VERSIONS = 2
 BACKUP_TTL_SECONDS = 72 * 3600
 BACKUP_MAX_BYTES = 20 * 1024 * 1024
 BACKUP_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "NEXO" / "backups"
-BACKUP_FILE_RE = re.compile(r"^(?P<key>[0-9a-f]{64})_(?P<stamp>[0-9]{13})_(?P<uid>[0-9a-f]{32})\\.bak$")
+BACKUP_FILE_RE = re.compile(r"^(?P<key>[0-9a-f]{64})_(?P<stamp>[0-9]{13})_(?P<uid>[0-9a-f]{32})\.bak$")
 EXTENSIONS = frozenset({
     ".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini",
     ".csv", ".sql", ".js", ".jsx", ".ts", ".tsx", ".php", ".css",
