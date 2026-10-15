@@ -36,8 +36,9 @@ ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C.UTF-8",
 
 
 def allowed(argv):
-    return isinstance(argv, list) and tuple(argv) in ALLOWED if (
-        isinstance(argv, list) and all(type(a) is str for a in argv)) else False
+    return (isinstance(argv, list)
+            and all(type(value) is str for value in argv)
+            and tuple(argv) in ALLOWED)
 
 
 def inspect(argv):
@@ -87,10 +88,11 @@ def main():
     parent = SOCKET.parent
     if not parent.is_dir() or parent.is_symlink():
         raise RuntimeError("RuntimeDirectory unavailable")
+    directory = parent.stat()
+    if directory.st_uid != 0 or directory.st_gid != group:
+        raise RuntimeError("Unsafe RuntimeDirectory owner/group")
     if SOCKET.exists() or SOCKET.is_symlink():
-        if not SOCKET.is_socket() or SOCKET.is_symlink():
-            raise RuntimeError("Socket path occupied")
-        SOCKET.unlink()
+        raise RuntimeError("Observer socket path occupied")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(SOCKET))
         os.chown(SOCKET, 0, group)
