@@ -77,6 +77,23 @@ async def patch_file(path: str, find: str, replace: str, expected_sha256: str,
     return await asyncio.to_thread(queue_and_wait,"patch_text",path,device_id,
                                    find=find,replace=replace,expected_sha256=expected_sha256)
 
+@mcp.tool()
+async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int = 10,
+                      device_id: str = "") -> dict[str, object]:
+    """Run a short process on an authenticated Windows agent.
+
+    Requires NEXO 0.4 and a temporary local 'nexo control on' grant.
+    Arguments are a list (no implicit shell). Working directory starts
+    inside Desktop/Projetos but is NOT a filesystem sandbox: processes run
+    with the Windows user's privileges. Output is capped at 14 KB.
+    """
+    from file_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait,"run_process","",device_id,
+        argv=argv,workdir=workdir,timeout_seconds=timeout_seconds
+    )
+
+
 if __name__ == "__main__":
     mcp.run(transport="http", host="0.0.0.0", port=8000,
             stateless_http=True, json_response=True)
