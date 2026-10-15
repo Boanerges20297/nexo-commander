@@ -4,6 +4,7 @@ import importlib
 import os
 import pwd
 import socket
+from contextlib import contextmanager
 import sys
 import tempfile
 import threading
@@ -15,6 +16,16 @@ sys.path.insert(0,str(BASE/"scripts"))
 import nexo_readonly_broker as broker
 import nexo_linux_diagnostics as diagnostics
 import nexo_linux_agent as agent
+
+
+@contextmanager
+def socket_pair():
+    left, right = socket.socketpair()
+    try:
+        yield left, right
+    finally:
+        left.close()
+        right.close()
 
 
 class BrokerTests(unittest.TestCase):
@@ -47,14 +58,14 @@ class BrokerTests(unittest.TestCase):
             self.assertNotIn("PYTHONPATH",kwargs["env"])
 
     def test_peer_credentials_are_independently_checked(self):
-        with socket.socketpair() as (a,b):
+        with socket_pair() as (a,b):
             a.shutdown(socket.SHUT_WR)
             with patch.object(broker,"peer_uid",return_value=1234):
                 answer=broker.handle(a,uid=1235)
             self.assertEqual(answer,{"error":"Peer not authorized"})
 
     def test_correct_peer_restricted_to_allowed_command(self):
-        with socket.socketpair() as (a,b):
+        with socket_pair() as (a,b):
             b.sendall(b'{"argv":["docker","restart","nexo-gateway"]}')
             b.shutdown(socket.SHUT_WR)
             with patch.object(broker,"peer_uid",return_value=1234):
@@ -62,7 +73,7 @@ class BrokerTests(unittest.TestCase):
             self.assertIn("error",reply)
 
     def test_oversized_request_is_rejected(self):
-        with socket.socketpair() as (a,b):
+        with socket_pair() as (a,b):
             b.sendall(b'x'*2500)
             b.shutdown(socket.SHUT_WR)
             with patch.object(broker,"peer_uid",return_value=1234):
@@ -71,7 +82,7 @@ class BrokerTests(unittest.TestCase):
 
     def test_invalid_json_and_shape_rejected(self):
         for payload in (b'{',b'[]',b'{"argv":["docker","ps"],"extra":1}'):
-            with socket.socketpair() as (a,b):
+            with socket_pair() as (a,b):
                 b.sendall(payload)
                 b.shutdown(socket.SHUT_WR)
                 with patch.object(broker,"peer_uid",return_value=1234):
