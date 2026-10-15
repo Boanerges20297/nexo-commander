@@ -98,6 +98,20 @@ def main():
         return 2
     log=setup_logging()
     state=load_config()
+    # A second --loop process must not create duplicate heartbeats.
+    instance_lock=None
+    if args.loop:
+        import msvcrt
+        instance_lock=open(HOME/"agent.lock","a+b")
+        if instance_lock.tell()==0:
+            instance_lock.write(b"0")
+            instance_lock.flush()
+        instance_lock.seek(0)
+        try:
+            msvcrt.locking(instance_lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:
+            log.info("NEXO Notebook Agent already running; exiting duplicate")
+            return 0
     log.info("NEXO Notebook Agent %s started (heartbeat-only)",VERSION)
     while True:
         try:
