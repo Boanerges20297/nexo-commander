@@ -1,4 +1,4 @@
-"""Fixed read-only command vocabulary for NEXO one-command approvals.
+"""Fixed diagnostic vocabulary and single-project Django test allowlist.
 
 This is NOT an arbitrary remote shell or a guarantee of OS-level isolation.
 Each argv tuple must match exactly, including flag spellings and ordering.
@@ -37,3 +37,36 @@ def approved(argv, platform=None):
     if platform and str(platform).lower() not in ("linux",):
         return tuple(argv) not in LINUX_ONLY
     return True
+
+
+# Django tests run LOCAL PROJECT PYTHON CODE with the Windows user's rights.
+# They are not read-only diagnostics and NEVER qualify for Linux privileges.
+# The Windows agent additionally requires an owner's temporary local
+# 'nexo control on' grant. This is NOT an OS sandbox.
+import re
+
+_DJANGO_TEST_LABEL = re.compile(r"tests\\.test_[A-Za-z0-9_]{1,80}\\Z")
+_DJANGO_TEST_PROJECT = "somos-o-enigma-web"
+_DJANGO_TEST_FLAGS = ("--settings=config.settings.test", "--noinput")
+
+
+def approved_windows_django_test(argv, workdir, platform):
+    """Exactly one Django test module using isolated SQLite test settings.
+
+    Explicitly refuses full suites, bare manage.py, production settings,
+    arbitrary Python -c, other projects or argument injection. It does NOT
+    guarantee that developer-written tests have no external side effects.
+    """
+    if str(platform).casefold() != "windows":
+        return False
+    if workdir != _DJANGO_TEST_PROJECT:
+        return False
+    if (not isinstance(argv, list) or len(argv) != 6
+            or not all(isinstance(a, str) for a in argv)):
+        return False
+    executable, script, action, label, *flags = argv
+    return (executable.lower() in ("python", "python.exe")
+            and script == "manage.py"
+            and action == "test"
+            and bool(_DJANGO_TEST_LABEL.fullmatch(label))
+            and tuple(flags) == _DJANGO_TEST_FLAGS)
