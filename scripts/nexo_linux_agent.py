@@ -46,16 +46,13 @@ def handle(job):
                 if len(matches)>=limit:return {'matches':matches}
         return {'matches':matches}
     if op=='run_process':
+        from nexo_linux_diagnostics import run_diagnostic
         argv=job.get('argv',[])
-        if not isinstance(argv,list) or not argv:raise ValueError('Missing argv')
-        # Deliberately no shell, interpreters, arbitrary programs, or root terminal.
-        permitted={'git':{'status','log','diff','branch','rev-parse'},'python3':{'--version'},'uname':{'-a','-s','-r'}}
-        name=argv[0]
-        if name not in permitted or len(argv)<2 or argv[1] not in permitted[name]:raise ValueError('Command not approved for VPS')
+        # Force the exact local diagnostic vocabulary even if a queued task
+        # were malformed. The server's owner approval is NOT a root shell.
         cwd=scoped(job.get('workdir',''))
-        timeout=min(12,max(1,int(job.get('timeout_seconds',10))))
-        result=subprocess.run(argv,cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/bin:/bin','HOME':'/nonexistent','GIT_CONFIG_NOSYSTEM':'1'})
-        return {'exit_code':result.returncode,'stdout':result.stdout[:12000],'stderr':result.stderr[:2000]}
+        timeout=job.get('timeout_seconds',10)
+        return run_diagnostic(argv,cwd,timeout)
     if op in ('write_text','patch_text'):
         raw=job.get('path','')
         if not isinstance(raw,str) or not raw.startswith('workspace/'):
