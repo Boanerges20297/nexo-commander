@@ -222,11 +222,8 @@ class StepUpTests(unittest.TestCase):
             with patch.dict(os.environ,{"NEXO_PUBLIC_BASE_URL":origin}):
                 # Unknown origin is refused as configured rather than silently
                 # allowing a parent domain or cleartext RP.
-                if origin=="https://evil.example":
-                    self.assertEqual(stepup.rp_config(),(origin,"evil.example"))
-                else:
-                    with self.assertRaises(ValueError):
-                        stepup.rp_config()
+                with self.assertRaises(ValueError):
+                    stepup.rp_config()
 
 
 if __name__=="__main__":
