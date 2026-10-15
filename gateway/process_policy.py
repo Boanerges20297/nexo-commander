@@ -1,7 +1,8 @@
-"""Conservative execution policy until a privileged, resource-scoped broker exists.
+"""Fixed read-only command vocabulary for NEXO one-command approvals.
 
-Task grants do not by themselves make arbitrary shells safe. Programs capable
-of indirect code execution and destructive operations are excluded.
+This is NOT an arbitrary remote shell or a guarantee of OS-level isolation.
+Each argv tuple must match exactly, including flag spellings and ordering.
+Do not add a command with script/plugins/output-file evaluation capabilities.
 """
 READ_ONLY_COMMANDS = frozenset({
     ("uname", "-a"), ("uname", "-s"), ("uname", "-r"),
@@ -12,8 +13,27 @@ READ_ONLY_COMMANDS = frozenset({
     ("git", "branch", "--show-current"),
     ("docker", "ps"), ("docker", "ps", "-a"),
     ("docker", "version"), ("docker", "images"),
+    # Narrow host diagnostics: read ONLY the NEXO Linux agent service.
+    ("systemctl", "is-active", "nexo-linux-agent.service"),
+    ("systemctl", "is-enabled", "nexo-linux-agent.service"),
+    ("journalctl", "--unit=nexo-linux-agent.service", "--lines=20",
+     "--no-pager", "--output=cat"),
+    # Docker inventory: fixed format and fixed NEXO-only filter.
+    ("docker", "ps", "--filter", "name=nexo", "--format",
+     "{{.Names}} {{.Status}}"),
 })
 
-def approved(argv):
-    return (isinstance(argv, list) and all(isinstance(x, str) for x in argv)
-            and tuple(argv) in READ_ONLY_COMMANDS)
+LINUX_ONLY = frozenset({
+    command for command in READ_ONLY_COMMANDS
+    if command[0] in ("systemctl", "journalctl", "uname")
+})
+
+
+def approved(argv, platform=None):
+    if (not isinstance(argv, list)
+            or not all(isinstance(value, str) for value in argv)
+            or tuple(argv) not in READ_ONLY_COMMANDS):
+        return False
+    if platform and str(platform).lower() not in ("linux",):
+        return tuple(argv) not in LINUX_ONLY
+    return True
