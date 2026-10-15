@@ -61,6 +61,15 @@ class ProcessConsent(unittest.TestCase):
         self.assertIn("error",remote_process.run([sys.executable],timeout_seconds=0))
         self.assertIn("error",remote_process.run([sys.executable],timeout_seconds=True))
 
+    def test_output_bounded_in_memory(self):
+        self.grant(int(time.time())+60)
+        result=remote_process.run([
+            sys.executable,"-c","import sys;sys.stdout.write('Z'*30000)"
+        ])
+        self.assertEqual(result.get("exit_code"),0,result)
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(result["output"].encode("utf-8")),remote_process.MAX_OUTPUT)
+
     def test_timeout(self):
         self.grant(int(time.time())+60)
         result=remote_process.run([sys.executable,"-c","import time;time.sleep(4)"],timeout_seconds=1)
