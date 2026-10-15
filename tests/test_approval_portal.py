@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 from starlette.requests import Request
 
@@ -66,6 +67,75 @@ class OwnerPortalTests(unittest.TestCase):
         result=portal.queue_request(device_id=self.device,task_id="bad-command",
                                      description="drop",operations=["drop_database"])
         self.assertIn("error",result)
+    def test_session_is_hard_limited_to_fifteen_minutes(self):
+        self.assertEqual(portal.SESSION_SECONDS, 900)
+        self.assertTrue(portal.SESSION_COOKIE.endswith("-v2"))
+        started=1_700_000_000
+        with patch.object(portal.time, "time", return_value=started):
+            with portal._db() as db:
+                token=portal.begin_session(db)
+                dbrow=db.execute(
+                    "SELECT issued_at,expires FROM nexo_portal_sessions_v2"
+                ).fetchone()
+                self.assertEqual(dbrow, (started, started+900))
+        req=request("GET","/approve",cookie=portal.SESSION_COOKIE+"="+token)
+        with patch.object(portal.time, "time", return_value=started+899):
+            with portal._db() as db:
+                self.assertIsNotNone(portal.get_session(db,req))
+        with patch.object(portal.time, "time", return_value=started+900):
+            with portal._db() as db:
+                self.assertIsNone(portal.get_session(db,req))
+
+    def test_legacy_six_hour_session_cannot_log_in(self):
+        legacy= "Z" * 43
+        with portal._db() as db:
+            portal.init(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_sessions (
+                session_hash TEXT PRIMARY KEY, csrf TEXT, expires INTEGER)""")
+            db.execute("INSERT INTO nexo_portal_sessions VALUES (?,?,?)",
+                       (portal._hash(legacy),"old-csrf",2_147_000_000))
+            self.assertIsNone(portal.get_session(db,request(
+                "GET","/approve",cookie="__Host-nexo-owner-session="+legacy)))
+            self.assertIsNone(portal.get_session(db,request(
+                "GET","/approve",cookie=portal.SESSION_COOKIE+"="+legacy)))
+
+    def test_expired_session_cannot_approve_even_with_correct_csrf(self):
+        rid=self.queue()["request_id"]
+        started=1_700_000_000
+        with patch.object(portal.time, "time", return_value=started):
+            with portal._db() as db:
+                token=portal.begin_session(db)
+                csrf=portal.get_session(db,request("GET","/approve",
+                    cookie=portal.SESSION_COOKIE+"="+token))[0]
+        async def verify():
+            resp=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+token,
+                origin=portal.BASE,
+                data={"csrf":csrf,"action":"approve","request_id":rid}))
+            self.assertEqual(resp.status_code,303)
+            self.assertEqual(resp.headers.get("location"),"/approve/login")
+        with patch.object(portal.time, "time", return_value=started+901):
+            asyncio.run(verify())
+        with portal._db() as db:
+            self.assertEqual(db.execute("SELECT status FROM nexo_portal_requests "
+                "WHERE request_id=?",(rid,)).fetchone()[0],"pending")
+            self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+
+    def test_logout_invalidates_active_session(self):
+        with portal._db() as db:
+            token=portal.begin_session(db)
+            csrf=portal.get_session(db,request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+token))[0]
+        async def logout():
+            result=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+token,origin=portal.BASE,
+                data={"csrf":csrf,"action":"logout"}))
+            self.assertEqual(result.status_code,303)
+        asyncio.run(logout())
+        with portal._db() as db:
+            self.assertIsNone(portal.get_session(db,request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+token)))
+
     def test_login_state_one_use(self):
         with portal._db() as db:
             state=portal.begin_login(db)
