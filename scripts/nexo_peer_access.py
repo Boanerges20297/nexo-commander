@@ -85,7 +85,8 @@ def desired_rules(target):
             option = tokens[2:]
             i = option.index("-s")
             option[i + 1] = f"{target}/32"
-            rules.append(option)
+            if option not in rules:
+                rules.append(option)
         result.append((table, chain, rules))
     return result
 
@@ -93,6 +94,32 @@ def desired_rules(target):
 def exists(table, chain, args):
     p = run(*iptables_args(table, "-C", chain, *args), check=False)
     return p.returncode == 0
+
+
+def effective(table, chain, args):
+    """Require a matching ACCEPT to precede any DROP affecting this peer."""
+    if table != "filter":
+        return exists(table, chain, args)
+    source = ipaddress.IPv4Address(args[args.index("-s") + 1].split("/")[0])
+    destination = ipaddress.IPv4Address(args[args.index("-d") + 1].split("/")[0])
+    for raw in run(*iptables_args(table, "-S", chain)).stdout.splitlines():
+        entry = shlex.split(raw)
+        if entry[:2] != ["-A", chain]:
+            continue
+        if entry[2:] == list(args):
+            return True
+        if "-j" not in entry or entry[entry.index("-j") + 1] != "DROP":
+            continue
+        if "-d" in entry and destination not in ipaddress.IPv4Network(entry[entry.index("-d") + 1], strict=False):
+            continue
+        if "-s" in entry and source not in ipaddress.IPv4Network(entry[entry.index("-s") + 1], strict=False):
+            continue
+        if "-p" in entry and entry[entry.index("-p") + 1] != "tcp":
+            continue
+        if "--dport" in entry and entry[entry.index("--dport") + 1] != args[args.index("--dport") + 1]:
+            continue
+        return False
+    return False
 
 
 def main():
@@ -117,7 +144,7 @@ def main():
     added = 0
     missing = 0
     for table, chain, rules in groups:
-        missing_here = [r for r in rules if not exists(table, chain, r)]
+        missing_here = [r for r in rules if not effective(table, chain, r)]
         missing += len(missing_here)
         if action == "apply":
             # Insert in reverse order at index 1 to preserve owner's rule precedence.
