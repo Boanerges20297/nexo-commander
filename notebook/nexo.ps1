@@ -52,7 +52,7 @@ function SetupLauncher {
 function TestCode {
     $python=PythonExe
     if (-not (Test-Path $agent)) { Fail 'Codigo do agente ausente.' }
-    foreach ($pattern in @('test_readonly_security.py','test_project_files.py','test_remote_process.py')) {
+    foreach ($pattern in @('test_readonly_security.py','test_project_files.py','test_remote_process.py','test_project_search.py')) {
         & $python -m unittest discover -s (Join-Path $source 'tests') -p $pattern
         if ($LASTEXITCODE -ne 0) { Fail ('Testes nao passaram: '+$pattern) }
     }
