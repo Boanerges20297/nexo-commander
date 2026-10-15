@@ -81,7 +81,10 @@ class PasskeyRouteTests(unittest.TestCase):
         self.assertEqual(result.status_code,200)
         data=result.body.decode()
         self.assertIn("Cadastrar passkey",data)
-        self.assertIn("NÃO executa",data)
+        self.assertIn("NÃO reinicia",data)
+        self.assertIn("Passkey ainda NÃO cadastrada no servidor",data)
+        self.assertIn('id="enrollment-feedback"',data)
+        self.assertLess(data.index('id="register-passkey"'),data.index('id="enrollment-feedback"'))
         self.assertIn("script-src 'self'",result.headers["content-security-policy"])
         self.assertNotIn("unsafe-eval",result.headers["content-security-policy"])
 
@@ -110,6 +113,46 @@ class PasskeyRouteTests(unittest.TestCase):
                 "action":"begin_enrollment","bootstrap_token":"not-the-secret"})
         self.assertEqual(response.status_code,400)
         self.assertIn("error",json.loads(response.body))
+
+    def test_server_status_reflects_committed_credential_not_android_dialog(self):
+        original=self.run_api({"action":"status"})
+        self.assertEqual(original.status_code,200)
+        self.assertEqual(json.loads(original.body),
+                         {"enrolled":False,"created_at":None,"can_enroll":True})
+        with portal._db() as db:
+            from passkey_stepup import init
+            init(db)
+            db.execute("""INSERT INTO nexo_passkey_credentials
+                         (credential_id,public_key,sign_count,created)
+                         VALUES (?,?,?,?)""",
+                       ("owner-test-passkey",b"public-test-data",0,1234567))
+        updated=self.run_api({"action":"status"})
+        payload=json.loads(updated.body)
+        self.assertTrue(payload["enrolled"])
+        self.assertFalse(payload["can_enroll"])
+        self.assertEqual(payload["created_at"],1234567)
+        self.assertNotIn("owner-test-passkey",updated.body.decode())
+        view=asyncio.run(self.view(
+            req("GET","/approve/passkeys",cookie=self.cookie)))
+        rendered=view.body.decode()
+        self.assertIn("Passkey cadastrada e confirmada no servidor",rendered)
+        self.assertNotIn('id="register-passkey"',rendered)
+        self.assertNotIn('id="bootstrap-token"',rendered)
+
+    def test_status_requires_real_owner_session_and_csrf(self):
+        self.assertEqual(self.run_api({"action":"status"},cookie="").status_code,401)
+        self.assertEqual(self.run_api({"action":"status"},csrf="wrong").status_code,403)
+        self.assertEqual(self.run_api({"action":"status"},origin="https://evil.example").status_code,403)
+
+    def test_browser_has_immediate_success_and_failure_messages(self):
+        js=web.JS_SOURCE
+        self.assertIn("Passkey cadastrada com sucesso",js)
+        self.assertIn("Passkey ainda NÃO cadastrada",js)
+        self.assertIn("O segredo não conferiu",js)
+        self.assertIn("O NEXO recusou a validação",js)
+        self.assertIn("const verified = await api({ action: \"status\" })",js)
+        self.assertIn('register.textContent = "Aguardando biometria..."',js)
+        self.assertIn('register.textContent = "Confirmando no servidor..."',js)
 
     def test_confirmation_does_not_imply_privilege(self):
         # Web endpoint has no action named execute even if given a plausible
