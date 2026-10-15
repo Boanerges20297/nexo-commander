@@ -2,7 +2,7 @@ name: nexo-gateway
 services:
   gateway:
     container_name: nexo-gateway
-    image: nexo-gateway:0.7.0-preview.1
+    image: nexo-gateway:0.7.1
     build:
       context: .
       dockerfile: gateway/Dockerfile
