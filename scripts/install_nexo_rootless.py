@@ -98,6 +98,22 @@ def ensure_service_user():
     return entry
 
 
+def wait_observer_ready():
+    """Type=simple reports started before Python has bound its Unix socket."""
+    endpoint=Path("/run/nexo-observer/observer.sock")
+    deadline=time.monotonic()+12
+    while time.monotonic()<deadline:
+        if endpoint.is_socket():
+            # The listener may be bound just before listen() runs.
+            time.sleep(0.25)
+            return
+        time.sleep(0.2)
+    unit=run("/usr/bin/systemctl","status","nexo-readonly-observer.service",
+             "--no-pager","--full",check=False)
+    raise RuntimeError("Observer did not create its Unix socket within 12 seconds. "+
+                       repr((unit.stdout+unit.stderr)[-1400:]))
+
+
 def probe_observer():
     code=("import sys,json;from pathlib import Path;"
           "sys.path.insert(0,'/opt/nexo-releases/rootless-20261015/scripts');"
@@ -164,6 +180,7 @@ def check():
     sock=Path("/run/nexo-observer/observer.sock")
     if not sock.is_socket():
         raise RuntimeError("Observer socket absent")
+    wait_observer_ready()
     probe_observer()
     print("ROOTLESS VERIFIED: UID",account.pw_uid,"no Docker group; credentials protected",flush=True)
 
@@ -209,6 +226,7 @@ def apply():
     try:
         systemctl("daemon-reload")
         systemctl("enable","--now","nexo-readonly-observer.service")
+        wait_observer_ready()
         probe_observer()
         chown_state(service.pw_uid,service.pw_gid)
         install_file(RELEASE/"systemd/nexo-agent-rootless.conf",ROOTLESS_DROPIN)
