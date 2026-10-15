@@ -83,6 +83,10 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         if (not isinstance(workdir,str) or len(workdir)>240 or
                 isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=12):
             return {"error":"Diretorio ou timeout invalido"}
+    if operation=="run_process":
+        from process_policy import approved
+        if not approved(argv):
+            return {"error":"Command requires a separate privileged-execution approval broker"}
     if operation=="read_text":
         start=kwargs.get("start_line",1)
         if not isinstance(start,int) or isinstance(start,bool) or start<1:
