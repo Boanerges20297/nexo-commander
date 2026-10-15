@@ -18,6 +18,9 @@ dnat_exists() {
     nat -C PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
         -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT" >/dev/null 2>&1
 }
+snat_exists() {
+    nat -C POSTROUTING -s "$OWNER/32" -d "$NEXO/32" -p tcp --dport "$C_PORT" -j MASQUERADE >/dev/null 2>&1
+}
 allow_exists() {
     ipt -C VPN_RESTRICTED -s "$OWNER/32" -d "$NEXO/32" \
         -p tcp --dport "$C_PORT" -j ACCEPT >/dev/null 2>&1
@@ -43,6 +46,10 @@ if entry.get('IPAddress') != '172.16.4.20':
 PY
 }
 remove() {
+    if snat_exists; then
+        nat -D POSTROUTING -s "$OWNER/32" -d "$NEXO/32" \
+          -p tcp --dport "$C_PORT" -j MASQUERADE
+    fi
     if dnat_exists; then
         nat -D PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
           -p tcp --dport "$TCP_PORT" -j DNAT --to-destination "$NEXO:$C_PORT"
@@ -58,7 +65,7 @@ remove() {
 case "$ACTION" in
   --check)
     verify
-    if dnat_exists && allow_exists && deny_exists; then
+    if dnat_exists && snat_exists && allow_exists && deny_exists; then
         echo 'NEXO VPN owner-only route and ACL: active'
     else
         echo 'NEXO VPN route or ACL incomplete'
@@ -81,6 +88,13 @@ case "$ACTION" in
         ipt -I VPN_RESTRICTED 1 -s "$OWNER/32" -d "$NEXO/32" \
           -p tcp --dport "$C_PORT" -j ACCEPT
         echo 'NEXO owner-only VPN allowance installed'
+    fi
+    # Ensure symmetric replies: the NEXO container has no route to the WG client subnet.
+    # SNAT only boanerges -> NEXO:8000. Other services and peers are unchanged.
+    if ! snat_exists; then
+        nat -A POSTROUTING -s "$OWNER/32" -d "$NEXO/32" \
+          -p tcp --dport "$C_PORT" -j MASQUERADE
+        echo 'NEXO owner-only VPN reply NAT installed'
     fi
     if ! dnat_exists; then
         nat -A PREROUTING -i wg0 -s "$OWNER/32" -d "$VPN_GW/32" \
