@@ -215,8 +215,18 @@ def _check_expected(target: Path, expected: str) -> bytes | None:
     return None
 
 
+def _project_relative(target: Path) -> str:
+    # Windows may resolve an ancestor to its 8.3 alias (BOANER~3) while ROOT
+    # retains its long spelling (Boanerges). Compare canonical paths on both
+    # sides, never the original path string from the desktop configuration.
+    root = ensure_workspace()
+    if not target.is_relative_to(root):
+        raise Refused("Acesso fora de Desktop/Projetos")
+    return target.relative_to(root).as_posix()
+
+
 def _backup_key(target: Path) -> str:
-    relative = target.relative_to(ROOT).as_posix().casefold()
+    relative = _project_relative(target).casefold()
     return hashlib.sha256(relative.encode("utf-8")).hexdigest()
 
 
@@ -295,7 +305,7 @@ def _atomic_save(target: Path, before: bytes | None, payload: bytes) -> dict:
         if current != before:
             raise Refused("Arquivo alterado durante gravacao; operacao cancelada")
         os.replace(temp,target)
-        return {"ok":True,"path":str(target.relative_to(ROOT)),
+        return {"ok":True,"path":_project_relative(target),
                 "sha256":sha(payload),"bytes":len(payload),"backup":backup is not None}
     finally:
         if temp.exists():
