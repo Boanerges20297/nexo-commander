@@ -45,7 +45,7 @@ def approved(argv, platform=None):
 # 'nexo control on' grant. This is NOT an OS sandbox.
 import re
 
-_DJANGO_TEST_LABEL = re.compile(r"tests\\.test_[A-Za-z0-9_]{1,80}\\Z")
+_DJANGO_TEST_LABEL = re.compile(r"tests\.test_[A-Za-z0-9_]{1,80}\Z")
 _DJANGO_TEST_PROJECT = "somos-o-enigma-web"
 _DJANGO_TEST_FLAGS = ("--settings=config.settings.test", "--noinput")
 
