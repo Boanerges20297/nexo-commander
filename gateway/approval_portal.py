@@ -26,9 +26,10 @@ GITHUB_ID = os.environ.get("NEXO_ALLOWED_GITHUB_ID", "")
 CLIENT_ID = os.environ.get("NEXO_GITHUB_CLIENT_ID", "")
 CALLBACK = BASE + "/approve/oauth/callback"
 LOGIN_COOKIE = "__Host-nexo-oauth-state"
-SESSION_COOKIE = "__Host-nexo-owner-session"
+# Rotate the cookie name to revoke ALL previously issued six-hour sessions.
+SESSION_COOKIE = "__Host-nexo-owner-session-v2"
 PENDING_SECONDS = 1200
-SESSION_SECONDS = 21600
+SESSION_SECONDS = 15 * 60  # absolute, never sliding
 HEADERS = {
     "Cache-Control": "no-store, private",
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -54,8 +55,12 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_login (
         state_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0
     )""")
-    db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_sessions (
-        session_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL
+    # Separate table prevents legacy six-hour cookies from gaining any access.
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_sessions_v2 (
+        session_hash TEXT PRIMARY KEY,
+        csrf TEXT NOT NULL,
+        issued_at INTEGER NOT NULL,
+        expires INTEGER NOT NULL
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_requests (
         request_id TEXT PRIMARY KEY,
@@ -131,10 +136,12 @@ def consume_login(db, state, cookie):
 
 def begin_session(db):
     init(db)
+    now = int(time.time())
+    db.execute("DELETE FROM nexo_portal_sessions_v2 WHERE expires<=?", (now,))
     session = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
-    db.execute("INSERT INTO nexo_portal_sessions VALUES (?,?,?)",
-               (_hash(session),csrf,int(time.time())+SESSION_SECONDS))
+    db.execute("INSERT INTO nexo_portal_sessions_v2 VALUES (?,?,?,?)",
+               (_hash(session), csrf, now, now + SESSION_SECONDS))
     return session
 
 
@@ -144,8 +151,13 @@ def get_session(db, request):
             or not re.fullmatch(r"[A-Za-z0-9_-]+", value)):
         return None
     init(db)
-    return db.execute("""SELECT csrf FROM nexo_portal_sessions
-           WHERE session_hash=? AND expires>?""", (_hash(value),int(time.time()))).fetchone()
+    now = int(time.time())
+    # Absolute 15-minute lifetime is checked server-side on every GET and
+    # every POST, even when a browser retains a cookie or a tab stays open.
+    return db.execute("""SELECT csrf FROM nexo_portal_sessions_v2
+           WHERE session_hash=? AND expires>? AND issued_at<=?
+             AND issued_at>?""",
+            (_hash(value), now, now, now - SESSION_SECONDS)).fetchone()
 
 
 def _github_exchange(code):
@@ -393,7 +405,7 @@ def attach(mcp):
                 return page(_layout("<p>Validação da sessão expirou. Atualize a página de autorizações e tente novamente.</p>"),403)
             what=fields.get("action","")
             if what=="logout":
-                db.execute("DELETE FROM nexo_portal_sessions WHERE session_hash=?",
+                db.execute("DELETE FROM nexo_portal_sessions_v2 WHERE session_hash=?",
                            (_hash(request.cookies[SESSION_COOKIE]),))
                 response=RedirectResponse("/approve/login",status_code=303,headers=HEADERS)
                 response.delete_cookie(SESSION_COOKIE,path="/")
