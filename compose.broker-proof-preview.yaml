@@ -1,0 +1,8 @@
+# Optional, owner-controlled signature verification preview.
+# DO NOT enable until the independent root broker is healthy and the
+# rootless Linux agent is running the proof bridge implementation.
+# NEVER confers Docker privileges or enables maintenance execution.
+services:
+  gateway:
+    environment:
+      NEXO_BROKER_PROOF_ENABLED: "yes"
