@@ -108,10 +108,11 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         return {"error":"Unsupported device platform"}
     approval_token=kwargs.pop("approval_token",None)
     task_id=kwargs.pop("task_id",None)
-    approval_needed=(
-        (platform=="linux" and operation in ("write_text","patch_text","run_process"))
-        or (platform=="windows" and operation=="run_process")
-    )
+    # Windows process jobs additionally require the *local* opt-in
+    # ("nexo control on") inside remote_process.py. The web owner panel
+    # must not be a prerequisite on Windows.
+    approval_needed=(platform=="linux" and
+                     operation in ("write_text","patch_text","run_process"))
     if approval_needed:
         from task_approvals import authorize, active_task
         with db_open() as approval_db:
