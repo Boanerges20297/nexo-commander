@@ -1,5 +1,32 @@
 # NEXO Commander
 
+## Checkpoint operacional — 14/10/2026
+
+**Versao atual do Gateway: 0.3.0.** Primeiro agente Windows instalado e validado no notebook `Boanerges`.
+
+- **Proprietario unico:** identificacao GitHub OAuth validada pelo ID do titular; nao significa acesso ao codigo via GitHub.
+- **MCP HTTPS:** `https://nexo.neuro-diagnosis.tech/mcp`, autenticacao OAuth obrigatoria. ChatGPT plugin ainda nao validado por chamada real.
+- **Gateway Docker:** `nexo-gateway` (healthy), com `list_devices` agora lendo o inventario persistido.
+- **Agente privado:** `nexo-agent-hub` (healthy), sem porta publica/Traefik, na VPN `172.16.4.21:8001`; acessado pelo peer WireGuard `boanerges` por `http://10.8.0.1:18767`.
+- **Acesso:** apenas peer de origem `10.8.0.2`; regras DNAT, SNAT e ACL especificas para o NEXO; `nexo-wg-agent-route.timer` reconcilia a cada minuto.
+- **Notebook:** `%LOCALAPPDATA%\NEXO\source\notebook\nexo_agent.py`; credencial individual em `%LOCALAPPDATA%\NEXO\agent.json` (NAO commitar/copiar). Inicia via `pythonw` e `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` ao entrar no Windows. Um processo apenas.
+- **Comunicacao comprovada:** cadastro inicial pelo WireGuard, heartbeat e inventario online na VPS. Intervalo heartbeat 60 segundos; status online ate 150 segundos desde o ultimo registro.
+- **Permissoes agente 0.1.0:** **somente heartbeat**, sem executar comandos, ler arquivos ou gerenciar Git. STI ainda nao conectado ao NEXO.
+- **Cadastro inicial:** habilitado apenas para primeiro dispositivo e fechado na base apos este primeiro registro. Novo equipamento requer aprovar um segundo cadastro, sem remover notebook.
+- **Franquia:** nao foi feito teste de consumo da franquia Codex/Work ou validacao de plugin no ChatGPT normal.
+
+Verificacao segura na VPS (sem mostrar credenciais):
+
+```bash
+docker ps --filter name=nexo --format '{{.Names}} {{.Status}}'
+docker exec nexo-gateway python -c 'from device_registry import list_devices; print(list_devices())'
+sh /opt/nexo-commander/scripts/nexo_wg_agent_route.sh --check
+systemctl is-active nexo-wg-agent-route.timer
+```
+
+---
+
+
 Gateway MCP em Python com container Docker independente para equipamentos autorizados.
 
 ## Estado atual: v0.2 (PRIVADO)
