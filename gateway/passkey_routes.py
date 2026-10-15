@@ -13,6 +13,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 
 import approval_portal as portal
 import passkey_stepup as security
+import broker_passkey_bridge as broker_bridge
 
 ENABLED = os.environ.get("NEXO_PASSKEY_ENABLED","no").lower()=="yes"
 MAX_BODY = 16500
@@ -97,7 +98,11 @@ def page(db,csrf):
                       '<p>Recurso: '+html.escape(target)+'</p>'
                       '<p>Impacto: '+html.escape(impact)+'</p>'
                       '<button type="button" data-passkey-plan="'+html.escape(plan_id,quote=True)
-                      +'">Confirmar identidade (somente prévia)</button></article>')
+                      +'">Confirmar identidade (somente prévia)</button>'
+                      +(('<button type="button" data-broker-plan="'+html.escape(plan_id,quote=True)
+                         +'">Verificar assinatura no broker (teste sem execução)</button>')
+                         if broker_bridge.ENABLED else '')
+                      +'</article>')
     if not count:
         pieces.append('<p>Nenhum plano vigente aguardando confirmação.</p>')
     pieces.append('<p id="passkey-result" role="status" tabindex="-1" aria-live="polite"></p>')
@@ -169,6 +174,12 @@ def attach(mcp):
                         "action","ceremony_id","response"}:
                     result=security.complete_stepup(
                         db,session_hash,obj["ceremony_id"],obj["response"])
+                elif action=="begin_broker_proof" and set(obj)=={"action","plan_id"}:
+                    result=await broker_bridge.begin(session_hash,obj["plan_id"])
+                elif action=="complete_broker_proof" and set(obj)=={
+                        "action","challenge_id","response"}:
+                    result=await broker_bridge.complete(
+                        session_hash,obj["challenge_id"],obj["response"])
                 else:
                     return _json({"error":"Unsupported action"},400)
             except (ValueError,ImportError):
