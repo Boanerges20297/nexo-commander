@@ -27,8 +27,15 @@ class PlatformApprovalScope(unittest.TestCase):
             self.windows,"STI01","Windows",self.win_secret))
         self.assertTrue(device_registry.heartbeat(
             self.windows,self.win_secret,"0.4.1"))
-        self.assertTrue(device_registry.enroll_once(
-            self.linux,"bta","linux",self.linux_secret))
+        # enroll_once intentionally allows only the FIRST device.
+        # Simulate the already owner-enrolled second device in the same DB.
+        with file_jobs.db_open() as db:
+            from device_registry import token_hash
+            db.execute("""INSERT INTO devices
+                (device_id,hostname,platform,secret_hash,enrolled_at)
+                VALUES (?,?,?,?,?)""",
+                (self.linux,"bta","linux",token_hash(self.linux_secret),
+                 int(time.time())))
         self.assertTrue(device_registry.heartbeat(
             self.linux,self.linux_secret,"linux-0.4.1"))
 
