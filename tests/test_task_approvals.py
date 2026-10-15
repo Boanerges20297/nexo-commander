@@ -28,6 +28,26 @@ class ApprovalTests(unittest.TestCase):
         approvals.revoke(self.db, token)
         self.assertFalse(approvals.authorize(self.db, token=token, device_id="vps",
                                              task_id="task1", operation="write_text"))
+    def test_active_task_without_token_and_revocation(self):
+        approvals.issue(self.db, owner_verified=True, device_id="vps",
+                        task_id="task-a", operations=["write_text"])
+        self.assertEqual(approvals.active_task(self.db, device_id="vps",
+                                               operation="write_text"), "task-a")
+        self.assertIsNone(approvals.active_task(self.db, device_id="sti",
+                                                operation="write_text"))
+        approvals.issue(self.db, owner_verified=True, device_id="vps",
+                        task_id="task-b", operations=["write_text"])
+        self.assertIsNone(approvals.active_task(self.db, device_id="vps",
+                                                operation="write_text"))
+        self.assertEqual(approvals.revoke_task(self.db, device_id="vps",
+                                               task_id="task-b"), 1)
+        self.assertEqual(approvals.active_task(self.db, device_id="vps",
+                                               operation="write_text"), "task-a")
+        self.assertEqual(approvals.revoke_task(self.db, device_id="vps",
+                                               task_id="task-a"), 1)
+        self.assertIsNone(approvals.active_task(self.db, device_id="vps",
+                                                operation="write_text"))
+
     def test_destructive_is_one_use(self):
         token = approvals.issue(self.db, owner_verified=True, device_id="vps",
                                 task_id="task1", operations=["delete"], destructive=True)
