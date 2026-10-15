@@ -1,0 +1,169 @@
+"""NEXO privileged maintenance protocol, preview ONLY.
+
+No privileged executor, root shell, restart, or Git mutation is reachable here.
+The second independent owner verification channel is not implemented.
+"""
+import hashlib, json, os, pwd, secrets, socket, sqlite3, struct, time, uuid
+from contextlib import closing
+from pathlib import Path
+
+SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
+DB=Path("/var/lib/nexo-maintenance/challenges.sqlite3")
+CLIENT="nexo-agent"
+LIFETIME=90
+CAPACITY=20
+CATALOG=frozenset({
+    ("docker.restart","nexo-gateway"),
+    ("docker.restart","nexo-agent-hub"),
+    ("systemd.restart","nexo-linux-agent.service"),
+    ("git.fetch","nexo-commander"),
+})
+
+def canonical(value):
+    return json.dumps(value,sort_keys=True,separators=(",",":"),
+                      ensure_ascii=True,allow_nan=False).encode("ascii")
+
+def _uuid(value):
+    try:
+        return isinstance(value,str) and str(uuid.UUID(value))==value
+    except (ValueError,TypeError):
+        return False
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_maintenance_challenge (
+        id TEXT PRIMARY KEY, plan_id TEXT UNIQUE NOT NULL,
+        device_id TEXT NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL,
+        nonce_hash TEXT NOT NULL, manifest_hash TEXT NOT NULL,
+        created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('preview_only','cancelled'))
+    )""")
+
+def prepare(db,*,plan_id,device_id,operation,target,now=None):
+    if (not _uuid(plan_id) or not _uuid(device_id)
+            or not isinstance(operation,str) or not isinstance(target,str)
+            or (operation,target) not in CATALOG):
+        return {"error":"Invalid plan, device, or operation/target"}
+    now=int(time.time()) if now is None else now
+    if type(now) is not int or now<0:
+        return {"error":"Invalid clock"}
+    init(db)
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("SELECT 1 FROM nexo_maintenance_challenge WHERE plan_id=?",
+                  (plan_id,)).fetchone():
+        db.execute("ROLLBACK")
+        return {"error":"Plan already challenged"}
+    if db.execute("""SELECT count(*) FROM nexo_maintenance_challenge
+        WHERE state='preview_only' AND expires>?""",(now,)).fetchone()[0]>=CAPACITY:
+        db.execute("ROLLBACK")
+        return {"error":"Challenge queue full"}
+    nonce=secrets.token_urlsafe(32)
+    expires=now+LIFETIME
+    manifest={"purpose":"NEXO privileged maintenance preview v1",
+              "plan_id":plan_id,"device_id":device_id,
+              "operation":operation,"target":target,
+              "nonce":nonce,"expires":expires}
+    digest=hashlib.sha256(canonical(manifest)).hexdigest()
+    ident=str(uuid.uuid4())
+    db.execute("""INSERT INTO nexo_maintenance_challenge
+        VALUES(?,?,?,?,?,?,?,?,?,'preview_only')""",
+        (ident,plan_id,device_id,operation,target,
+         hashlib.sha256(nonce.encode()).hexdigest(),digest,now,expires))
+    db.execute("COMMIT")
+    return {"challenge_id":ident,"manifest_sha256":digest,
+            "operation":operation,"target":target,"device_id":device_id,
+            "expires":expires,"state":"preview_only","executable":False}
+
+def inspect(db,challenge_id,now=None):
+    if not _uuid(challenge_id):
+        return {"error":"Invalid challenge"}
+    now=int(time.time()) if now is None else now
+    init(db)
+    row=db.execute("""SELECT plan_id,device_id,operation,target,
+        manifest_hash,expires,state FROM nexo_maintenance_challenge
+        WHERE id=?""",(challenge_id,)).fetchone()
+    if row is None:
+        return {"error":"Unknown challenge"}
+    plan,device,operation,target,manifest,expires,state=row
+    return {"plan_id":plan,"device_id":device,"operation":operation,
+            "target":target,"manifest_sha256":manifest,"expires":expires,
+            "state":"expired" if expires<=now else state,"executable":False}
+
+def cancel(db,challenge_id):
+    if not _uuid(challenge_id):
+        return {"error":"Invalid challenge"}
+    init(db)
+    db.execute("BEGIN IMMEDIATE")
+    changed=db.execute("""UPDATE nexo_maintenance_challenge SET state='cancelled'
+        WHERE id=? AND state='preview_only'""",(challenge_id,)).rowcount
+    db.execute("COMMIT")
+    return {"cancelled":bool(changed),"executable":False}
+
+def execute(*args,**kwargs):
+    raise PermissionError("No owner step-up verifier or privileged executor deployed")
+
+def peer_uid(conn):
+    _,uid,_=struct.unpack("3i",conn.getsockopt(socket.SOL_SOCKET,
+                 socket.SO_PEERCRED,struct.calcsize("3i")))
+    return uid
+
+def handle(conn,expected_uid,db):
+    try:
+        if peer_uid(conn)!=expected_uid:
+            return {"error":"Unauthorized local peer"}
+        conn.settimeout(3)
+        data=bytearray()
+        while True:
+            chunk=conn.recv(512)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data)>2200:
+                return {"error":"Oversized request"}
+        request=json.loads(data.decode("utf-8"))
+        if not isinstance(request,dict) or not isinstance(request.get("action"),str):
+            return {"error":"Invalid request"}
+        if request["action"]=="prepare" and set(request)=={
+                "action","plan_id","device_id","operation","target"}:
+            return prepare(db,plan_id=request["plan_id"],
+                 device_id=request["device_id"],operation=request["operation"],
+                 target=request["target"])
+        if request["action"]=="inspect" and set(request)=={"action","challenge_id"}:
+            return inspect(db,request["challenge_id"])
+        if request["action"]=="cancel" and set(request)=={"action","challenge_id"}:
+            return cancel(db,request["challenge_id"])
+        return {"error":"No authorization or execution method exists"}
+    except (OSError,ValueError,UnicodeError,sqlite3.Error,socket.timeout) as exc:
+        return {"error":"Maintenance broker refused: "+type(exc).__name__}
+
+def main():
+    if os.geteuid()!=0:
+        raise RuntimeError("Isolated broker requires root")
+    uid=pwd.getpwnam(CLIENT).pw_uid
+    gid=pwd.getpwnam(CLIENT).pw_gid
+    for path in (SOCKET.parent,DB.parent):
+        if path.is_symlink() or not path.is_dir():
+            raise RuntimeError("Protected runtime directory unavailable")
+        info=path.stat()
+        if info.st_uid!=0 or info.st_mode&0o022:
+            raise RuntimeError("Unsafe runtime directory")
+    if DB.is_symlink() or SOCKET.exists() or SOCKET.is_symlink():
+        raise RuntimeError("Unsafe occupied broker path")
+    with closing(sqlite3.connect(str(DB),isolation_level=None)) as db:
+        os.chmod(DB,0o600)
+        init(db)
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+            listener.bind(str(SOCKET))
+            os.chown(SOCKET,0,gid)
+            os.chmod(SOCKET,0o660)
+            listener.listen(4)
+            try:
+                while True:
+                    conn,_=listener.accept()
+                    with conn:
+                        reply=canonical(handle(conn,uid,db))
+                        conn.sendall(reply[:10000])
+            finally:
+                SOCKET.unlink(missing_ok=True)
+
+if __name__=="__main__":
+    main()
