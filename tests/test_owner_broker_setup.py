@@ -26,7 +26,7 @@ class RootPinTests(unittest.TestCase):
             db.execute("""CREATE TABLE nexo_passkey_credentials(
                 credential_id TEXT,public_key BLOB,revoked INTEGER)""")
             cid=trust.encode64(b"credential-test-id-123456789")
-            self.cose=b"test-public-COSE-key"+"k"*40
+            self.cose=b"test-public-COSE-key"+b"k"*40
             db.execute("INSERT INTO nexo_passkey_credentials VALUES (?,?,0)",
                        (cid,self.cose))
         self.counter=os.geteuid()
