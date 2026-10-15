@@ -1,43 +1,39 @@
-# NEXO task-approval deployment checkpoint — 2026-10-15
+# NEXO approval deployment checkpoint — 2026-10-15
 
-Status: GitHub implementation in progress; production NOT yet upgraded.
+## Production status (confirmed)
+- VPS bta: Gateway 0.5.0 and agent-hub are **healthy** after rebuild and recreate.
+- Linux agent is running from `/opt/nexo-releases/approval-20261015/scripts/nexo_linux_agent.py` under the existing hardened systemd service.
+- Owner-only workspace: `/var/lib/nexo/workspace`, mode 0700. Systemd `ReadWritePaths` is scoped to this path.
+- OAuth endpoint, WireGuard agent endpoint and ChatGPT NEXO ping remain functional.
+- Live smoke: `write_file("workspace/should-not-create.txt")` without an owner-approved task returns `No unique active owner-approved task`. Workspace remains empty.
+- 22 isolated Python tests passed on VPS, including authorization scope/revocation, token-free active task resolution, queue behavior, Linux workspace read/write/patch and backups.
+- Original VPS git checkout in `/opt/nexo-commander` remains untouched and divergent from GitHub.
+- Old Gateway image rebuilt from its original production source and retained as `nexo-gateway:rollback-20261015`.
+- The separate running `neuro-diagnosis-app` container was already restarting before this deployment; it is not part of NEXO changes.
 
-## Verified production facts
-- VPS Linux systemd agent is running as root with ProtectSystem=strict.
-- Agent version advertised: linux-0.4.1. Gateway: 0.5.0.
-- Gateway and agent hub Docker containers were healthy at inspection.
-- VPS /opt/nexo-commander checkout has local commits, no configured remote URL.
-- Both HTTPS and SSH git ls-remote against the private repo were refused due to absent credentials.
-- Never reset this checkout or recreate other stacks.
+## Owner approval workflow
+Run on an interactive VPS console (the command intentionally cannot be invoked as an MCP approval tool):
 
-## Changes already committed on GitHub
-- gateway/task_approvals.py: time-limited, task- and device-scoped, revocable grants, plus separate one-use critical grants.
-- gateway/file_jobs.py: mutating jobs fail closed without approval; approval tokens removed from agent job payloads.
-- gateway/server.py: mutating tools accept task_id and approval_token.
-- gateway/Dockerfile: includes task_approvals.py.
-- scripts/nexo_approve.py: interactive host-side owner console for issuing and revoking grants.
-- scripts/nexo_linux_workspace.py: atomic compare-and-swap writes with two previous-version backups.
-- scripts/nexo_linux_agent.py: explicit workspace/ path for Linux read/list/write/patch.
-- deploy/nexo-linux-workspace.tmpfiles.conf and deploy/nexo-linux-workspace.service.conf: workspace preparation and systemd ReadWritePaths.
-- Regression tests in tests/test_task_approvals.py, tests/test_queue_approvals.py, tests/test_linux_workspace.py and tests/test_linux_workspace_integration.py.
+```bash
+sudo nexo-approve issue --device bta --task teste-escrita --ops write_text,patch_text --minutes 15
+```
+Review the printed device/task/operations and type `APPROVE`. An active grant is stored in Gateway SQLite; **no token must be sent in chat**. The currently installed MCP connector can use this grant, including its pre-existing `write_file` and `patch_file` schemas.
 
-## Verification
-- Independently executed tests with Git blob identical to gateway/task_approvals.py: passed scope, revocation, owner verification, and one-use destructive grants.
-- Independently executed tests with Git blob identical to scripts/nexo_linux_workspace.py: passed writes, SHA checks, backups, traversal and symlink protection.
-- Agent workspace integration smoke tests passed on a local reconstruction, NOT on VPS.
-- Full repository suite, deployed Gateway and Linux agent end-to-end: NOT YET VERIFIED.
+To revoke immediately:
+```bash
+sudo nexo-approve revoke-task --device bta --task teste-escrita
+```
+Type `REVOKE`. Grants also expire automatically.
 
-## Prerequisites before production activation
-1. Configure authorized READ-ONLY GitHub repository access on VPS or another secure release delivery route. Do not publish repository or paste tokens into a chat.
-2. Stage a fresh GitHub checkout alongside the divergent live checkout. Review differences before merging.
-3. Run full unit suite and validate Compose using all existing production overlay files and secret mounts.
-4. Install workspace tmpfiles and the systemd drop-in; inspect permissions.
-5. Rebuild/recreate ONLY NEXO gateway and agent hub while retaining named state volumes, OAuth config, VPN and Traefik.
-6. Update systemd agent from the staged build, restart ONLY nexo-linux-agent and verify heartbeat.
-7. Use the owner-side CLI to issue a short-lived test task; run create/read/patch/check-backup/revoke tests through MCP.
-8. Verify that unrelated Docker containers are unchanged.
-9. Only then extend and approve full administrative shell and Docker controls; arbitrary root shell is not equivalent to a provably enforceable per-command destructive-action gate.
+## Important boundaries and remaining work
+- Do not interpret an approved implementation plan as authorization for a destructive operation.
+- Production end-to-end **approved write and revoke** still requires a real task grant issued by the owner; only rejection without owner approval was smoke-tested live.
+- Destructive approvals are modeled as separate, expiring, one-use grants, but no destructive action endpoints were enabled or tested.
+- Linux command execution remains intentionally allowlisted; **full DC Remote parity (Docker and arbitrary host operations) is NOT implemented**. An unrestricted root shell would bypass the proposed independent critical-action gate and must not be presented as compliant.
+- Installed ChatGPT connector currently advertises 6 tools; Gateway defines additional `search_files` and `run_process`, which may require connector schema refresh/reconnection.
+- The agent reports `linux-0.4.1` for compatibility with the present Gateway; a capability/version bump can follow schema refresh.
 
-## Security reminder
-An unconstrained root shell can bypass software approval checks on the same host.
-Root-level administrative execution therefore needs an independent privilege boundary and owner approval path; do not present the current restricted run_process as full Desktop Commander parity.
+## Rollback
+- Restore original systemd agent by removing only the NEXO release drop-in `/etc/systemd/system/nexo-linux-agent.service.d/10-approval-release.conf`, reloading systemd and restarting `nexo-linux-agent.service`.
+- Restore previous Gateway from the rollback image and the original four Compose files, preserving named OAuth and device-state volumes.
+- Do not delete the release folder, workspace, OAuth secret, WireGuard network or any unrelated Docker volume in rollback.
