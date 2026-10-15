@@ -13,7 +13,9 @@ import uuid
 
 from device_registry import connection, list_devices, token_hash
 
-ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text","run_process","search_files"))
+BROKER_OPS=frozenset(("broker_prepare","broker_prove"))
+ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text",
+                   "run_process","search_files")) | BROKER_OPS
 MAX_REQUEST_BYTES=100_000
 MAX_RESULT_BYTES=27_000
 WAIT_SECONDS=25
@@ -62,6 +64,36 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         return {"error":"Operacao nao permitida"}
     if not isinstance(path,str) or len(path)>240:
         return {"error":"Caminho invalido"}
+    if operation in BROKER_OPS:
+        if path!="":
+            return {"error":"Maintenance WebAuthn jobs cannot contain file paths"}
+        if operation=="broker_prepare":
+            if set(kwargs)!={"plan_id","device_id","requested_operation","target"}:
+                return {"error":"Unexpected maintenance challenge parameters"}
+            for key in ("plan_id","device_id"):
+                try:
+                    if str(uuid.UUID(kwargs[key]))!=kwargs[key]:
+                        raise ValueError
+                except (ValueError,TypeError,AttributeError):
+                    return {"error":"Invalid maintenance plan identifier"}
+            scope=(kwargs.get("requested_operation"),kwargs.get("target"))
+            if (not all(type(x) is str for x in scope)
+                    or scope not in {
+                       ("docker.restart","nexo-gateway"),
+                       ("docker.restart","nexo-agent-hub"),
+                       ("systemd.restart","nexo-linux-agent.service"),
+                       ("git.fetch","nexo-commander")}):
+                return {"error":"Maintenance challenge outside allowed scope"}
+        elif operation=="broker_prove":
+            if set(kwargs)!={"challenge_id","response"}:
+                return {"error":"Unexpected maintenance assertion parameters"}
+            try:
+                if str(uuid.UUID(kwargs["challenge_id"]))!=kwargs["challenge_id"]:
+                    raise ValueError
+            except (TypeError,ValueError,AttributeError):
+                return {"error":"Invalid maintenance challenge identifier"}
+            if not isinstance(kwargs["response"],dict):
+                return {"error":"Invalid WebAuthn assertion"}
     if operation in ("write_text","patch_text"):
         expected=kwargs.get("expected_sha256")
         if not isinstance(expected,str) or (expected!="NEW" and not HEX.fullmatch(expected)):
@@ -106,6 +138,11 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     platform=str(identity.get("platform","")).casefold()
     if platform not in ("linux","windows"):
         return {"error":"Unsupported device platform"}
+    if operation in BROKER_OPS:
+        if platform!="linux" or identity.get("name")!="bta":
+            return {"error":"Maintenance owner-proof bridge is VPS-only"}
+        if operation=="broker_prepare" and kwargs["device_id"]!=device:
+            return {"error":"Maintenance challenge device mismatch"}
     approval_token=kwargs.pop("approval_token",None)
     task_id=kwargs.pop("task_id",None)
     # Windows process jobs additionally require the *local* opt-in
