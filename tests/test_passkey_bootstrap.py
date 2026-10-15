@@ -23,8 +23,22 @@ class BootstrapTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def root_owned_test_directory(self):
+        # Production requires root-owned /etc/nexo. The isolated suite runs
+        # under Docker USER 10001, so mock ONLY this directory's reported UID.
+        from types import SimpleNamespace
+        original=Path.stat
+        parent=self.target.parent
+        def fake_stat(path,*args,**kwargs):
+            result=original(path,*args,**kwargs)
+            if path==parent:
+                return SimpleNamespace(st_uid=0,st_mode=result.st_mode)
+            return result
+        return patch.object(bootstrap.Path,"stat",new=fake_stat)
+
     def test_root_only_no_overwrite_and_hash_only(self):
         with patch.object(bootstrap.os,"geteuid",return_value=0), \
+             self.root_owned_test_directory(), \
              patch.object(bootstrap,"print") as output:
             digest=bootstrap.prepare(self.target)
         self.assertEqual(len(digest),64)
@@ -35,7 +49,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(token.encode("ascii")).hexdigest(),digest)
         self.assertNotIn(token,data)
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode),0o600)
-        with patch.object(bootstrap.os,"geteuid",return_value=0):
+        with patch.object(bootstrap.os,"geteuid",return_value=0), \
+             self.root_owned_test_directory():
             with self.assertRaises(FileExistsError):
                 bootstrap.prepare(self.target)
 
