@@ -318,6 +318,8 @@ def owner_dashboard(db,csrf):
                         "<p>Máquina: "+_short(device)+"</p>"
                         "<p>Expira em "+str(max(0,(expiry-now)//60))+" min</p>"
                         +_form(req_id,"revoke",csrf,"Revogar","danger")+"</article>")
+    if os.environ.get("NEXO_PASSKEY_ENABLED","no").lower()=="yes":
+        sections.append("<p><a class='button' href='/approve/passkeys'>Passkeys · confirmação crítica</a></p>")
     sections.append("<p><a class='button' href='/approve/audit'>Auditoria de comandos</a></p>")
     sections.append(_form("","logout",csrf,"Sair da conta"))
     return _layout("".join(sections))
@@ -434,6 +436,11 @@ def apply_action(db, *, action, request_id):
 
 
 def attach(mcp):
+    # Opt-in staged ceremony; does NOT change the ordinary owner approvals.
+    if os.environ.get("NEXO_PASSKEY_ENABLED","no").lower()=="yes":
+        from passkey_routes import attach as attach_passkeys
+        attach_passkeys(mcp)
+
     @mcp.custom_route("/approve",methods=["GET"])
     async def home(request):
         if not ENABLED:
