@@ -54,6 +54,8 @@ def _validate(*, device_id, task_id, description, argv, workdir, timeout_seconds
             or any(p in ("..", ".") or p.startswith(".") for p in workdir.replace("\\", "/").split("/") if p)
             or type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 12):
         return "Invalid workdir or timeout"
+    if argv[0] in ("docker", "systemctl", "journalctl") and workdir:
+        return "Host diagnostics must use the default workdir"
     return None
 
 
@@ -69,6 +71,8 @@ def request_command(*, device_id, task_id, description, argv, workdir="", timeou
     if (len(matching) != 1 or matching[0]["status"] != "online"
             or not str(matching[0].get("agent_version", "")).startswith(("0.4.", "linux-0.4."))):
         return {"error": "Device offline or process agent unsupported"}
+    if not process_allowed(argv, platform=matching[0]["platform"]):
+        return {"error": "Command unavailable on this platform"}
     from approval_portal import BASE
     with closing(connection()) as db:
         init(db)
@@ -155,7 +159,11 @@ def owner_action(db, *, action, request_id):
         if action == "approve":
             argv = json.loads(argv_json)
             # Defend if allowed commands change between request and approval.
-            if not process_allowed(argv):
+            device_platform = db.execute(
+                "SELECT platform,revoked FROM devices WHERE device_id=?",
+                (device,)).fetchone()
+            if (not device_platform or device_platform[1]
+                    or not process_allowed(argv, platform=device_platform[0])):
                 db.execute("ROLLBACK")
                 return False
             payload = json.dumps({
