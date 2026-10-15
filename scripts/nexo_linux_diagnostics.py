@@ -4,9 +4,9 @@ Runs only immutable, explicitly enumerated read-only argv tuples. This file
 is loaded by the VPS agent; it does not expose a shell, Docker API, service
 mutations, or arbitrary environment variables to remote clients.
 
-IMPORTANT: the systemd agent currently runs as root. These fixed commands
-are NOT a general-purpose security sandbox. Broader access requires a
-dedicated least-privileged broker with independent destructive-action consent.
+The agent runs without root after migration. Docker/journal commands use a
+separate local read-only observer; systemd status queries run unprivileged.
+No administrative mutations are available in this module.
 """
 import os
 import subprocess
@@ -59,6 +59,35 @@ def allowed(argv):
             and tuple(argv) in LINUX_COMMANDS)
 
 
+def observe_privileged(argv):
+    """Narrow read-only socket; the agent never receives the Docker socket."""
+    import json
+    import socket
+    from pathlib import Path
+    endpoint = Path("/run/nexo-observer/observer.sock")
+    payload = json.dumps({"argv": argv}, ensure_ascii=True).encode("utf-8")
+    if len(payload) > 2048:
+        raise ValueError("Observer request exceeds limit")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(10)
+        connection.connect(str(endpoint))
+        connection.sendall(payload)
+        connection.shutdown(socket.SHUT_WR)
+        raw = bytearray()
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            raw.extend(chunk)
+            if len(raw) > 17000:
+                raise ValueError("Observer response too large")
+    result = json.loads(raw.decode("utf-8"))
+    if not isinstance(result, dict) or set(result) - {
+            "exit_code", "stdout", "stderr", "truncated", "error"}:
+        raise ValueError("Observer response invalid")
+    return result
+
+
 def run_diagnostic(argv, cwd, timeout_seconds=10):
     if not allowed(argv):
         raise ValueError("Command is not allowed by the VPS diagnostic agent")
@@ -67,6 +96,11 @@ def run_diagnostic(argv, cwd, timeout_seconds=10):
     if argv[0] in ("docker", "systemctl", "journalctl") and str(cwd) != "/opt/nexo-commander":
         raise ValueError("Host diagnostics require the default working directory")
     started = time.monotonic()
+    if argv[0] in ("docker", "journalctl"):
+        # Credentialed Unix socket; never give Docker group access to agent.
+        result = observe_privileged(argv)
+        result["duration_ms"] = int((time.monotonic()-started)*1000)
+        return result
     completed = subprocess.run(
         argv, cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True,
         text=True, errors="replace", timeout=timeout_seconds,
