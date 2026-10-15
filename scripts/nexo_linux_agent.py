@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""NEXO Linux VPS agent: authenticated polling with bounded filesystem/process tasks."""
+import hashlib,json,os,pathlib,subprocess,time,urllib.parse,urllib.request
+CFG=pathlib.Path('/etc/nexo/linux-agent.json')
+API='http://172.16.4.21:8001'
+ROOT=pathlib.Path('/opt/nexo-commander').resolve()
+DENIED={'.env','.git','__pycache__','secrets','private','credentials'}
+def request(route,state,data=None):
+    payload=None if data is None else json.dumps(data).encode()
+    url=API+route
+    req=urllib.request.Request(url,data=payload,headers={'Authorization':'Bearer '+state['secret'],'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=8) as response:return json.load(response)
+def scoped(raw):
+    raw=raw or ''
+    if not isinstance(raw,str) or len(raw)>240:raise ValueError('Invalid path')
+    p=pathlib.PurePosixPath(raw.replace('\\','/'))
+    if p.is_absolute() or any(x in ('..',) or x.startswith('.') or x.lower() in DENIED for x in p.parts):raise ValueError('Path not allowed')
+    path=(ROOT/pathlib.Path(*p.parts)).resolve()
+    if not path.is_relative_to(ROOT):raise ValueError('Outside NEXO root')
+    return path
+def handle(job):
+    op=job.get('operation');path=scoped(job.get('path',''))
+    if op=='list_dir':
+        if not path.is_dir():raise ValueError('Not a directory')
+        return {'entries':[{'name':p.name,'type':'directory' if p.is_dir() else 'file'} for p in sorted(path.iterdir()) if not p.name.startswith('.') and p.name.lower() not in DENIED and not p.is_symlink()][:120]}
+    if op=='read_text':
+        if not path.is_file() or path.stat().st_size>1_000_000:raise ValueError('File unavailable or too large')
+        lines=path.read_text(encoding='utf-8').splitlines()
+        start=max(1,int(job.get('start_line',1)))
+        chunk='\n'.join(lines[start-1:start+100])[:14000]
+        return {'content':chunk,'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'start_line':start,'total_lines':len(lines)}
+    if op=='search_files':
+        query=str(job.get('query','')).lower();limit=min(50,max(1,int(job.get('limit',30))))
+        matches=[]
+        for base,dirs,files in os.walk(path,followlinks=False):
+            dirs[:]=[d for d in dirs if not d.startswith('.') and d.lower() not in DENIED and not (pathlib.Path(base)/d).is_symlink()]
+            for name in files:
+                if query in name.lower() and not name.startswith('.') and not (pathlib.Path(base)/name).is_symlink():matches.append(str((pathlib.Path(base)/name).relative_to(ROOT)))
+                if len(matches)>=limit:return {'matches':matches}
+        return {'matches':matches}
+    if op=='run_process':
+        argv=job.get('argv',[])
+        if not isinstance(argv,list) or not argv:raise ValueError('Missing argv')
+        # Deliberately no shell, interpreters, arbitrary programs, or root terminal.
+        permitted={'git':{'status','log','diff','branch','rev-parse'},'python3':{'--version'},'uname':{'-a','-s','-r'}}
+        name=argv[0]
+        if name not in permitted or len(argv)<2 or argv[1] not in permitted[name]:raise ValueError('Command not approved for VPS')
+        cwd=scoped(job.get('workdir',''))
+        timeout=min(12,max(1,int(job.get('timeout_seconds',10))))
+        result=subprocess.run(argv,cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/bin:/bin','HOME':'/nonexistent','GIT_CONFIG_NOSYSTEM':'1'})
+        return {'exit_code':result.returncode,'stdout':result.stdout[:12000],'stderr':result.stderr[:2000]}
+    return {'error':'Operation unavailable on Linux agent'}
+def main():
+    state=json.loads(CFG.read_text())
+    while True:
+        try:
+            request('/v1/heartbeat',state,{'device_id':state['device_id'],'version':'linux-0.4.1'})
+            response=request('/v1/files/next?device_id='+urllib.parse.quote(state['device_id']),state)
+            job=response.get('job')
+            if job:
+                try:result=handle(job)
+                except Exception as exc:result={'error':str(exc)[:300]}
+                request('/v1/files/result',state,{'device_id':state['device_id'],'job_id':job['job_id'],'result':result})
+        except Exception as exc:print('NEXO agent:',type(exc).__name__,flush=True)
+        time.sleep(1)
+if __name__=='__main__':main()

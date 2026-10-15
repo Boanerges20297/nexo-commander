@@ -47,7 +47,7 @@ def authenticate(db, device_id, secret):
 
 def pick_device(wanted):
     # Do not route Desktop/Projetos operations to legacy NEXO/source agents.
-    found=[d for d in list_devices() if d["status"]=="online" and str(d.get("agent_version","")).startswith(("0.3.","0.4."))]
+    found=[d for d in list_devices() if d["status"]=="online" and str(d.get("agent_version","")).startswith(("0.3.","0.4.","linux-0.4."))]
     if wanted:
         if not any(d["id"]==wanted for d in found):
             raise ValueError("Dispositivo offline ou agente anterior a 0.3.0")
@@ -101,12 +101,12 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     if operation=="run_process":
         from device_registry import list_devices as inventory
         version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
-        if not version.startswith("0.4."):
+        if not version.startswith(("0.4.","linux-0.4.")):
             return {"error":"Agente 0.4 requerido para controle remoto"}
     if operation=="search_files":
         from device_registry import list_devices as inventory
         version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
-        if not version.startswith("0.4.1"):
+        if not version.startswith(("0.4.1","linux-0.4.1")):
             return {"error":"Agente 0.4.1 requerido para pesquisa"}
     job=str(uuid.uuid4())
     with db_open() as db:

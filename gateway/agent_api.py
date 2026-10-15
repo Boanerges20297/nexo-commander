@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from device_registry import enroll_once, heartbeat
 from file_jobs import claim, complete
+from file_jobs import claim as claim_files, complete as complete_files
 
 OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
 ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
@@ -42,7 +43,8 @@ async def enroll(request: Request):
     return JSONResponse({"enrolled":True,"device_id":device_id}, status_code=201)
 
 async def pulse(request: Request):
-    if not _inside_vpn(request):
+    # VPS host bridge may report presence only; other endpoints remain VPN-only.
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
         return JSONResponse({"error":"private network only"}, status_code=403)
     authorization=request.headers.get("authorization","")
     if not authorization.startswith("Bearer "):
@@ -95,8 +97,42 @@ async def complete_readonly_job(request: Request):
         return JSONResponse({"error":"unauthorized or expired job"},status_code=404)
     return JSONResponse({"accepted":True})
 
+
+async def next_file_job(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    device_id=request.query_params.get("device_id","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    try: device_id=str(uuid.UUID(device_id))
+    except (ValueError,TypeError): return JSONResponse({"error":"invalid device"},status_code=400)
+    job=claim_files(device_id,auth[7:])
+    if job is None: return JSONResponse({"error":"unauthorized"},status_code=401)
+    return JSONResponse({"job":job or None})
+
+async def complete_file_job(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    data=await request.body()
+    if len(data)>27000: return JSONResponse({"error":"result too large"},status_code=413)
+    try:
+        import json
+        body=json.loads(data)
+        device_id=str(uuid.UUID(str(body["device_id"])))
+        job_id=str(uuid.UUID(str(body["job_id"])))
+    except (ValueError,TypeError,KeyError):return JSONResponse({"error":"invalid payload"},status_code=400)
+    if not complete_files(device_id,auth[7:],job_id,body.get("result")):
+        return JSONResponse({"error":"not accepted"},status_code=404)
+    return JSONResponse({"accepted":True})
+
 app=Starlette(routes=[
     Route("/v1/health",health,methods=["GET"]),
+    Route("/v1/files/next",next_file_job,methods=["GET"]),
+    Route("/v1/files/result",complete_file_job,methods=["POST"]),
     Route("/v1/enroll",enroll,methods=["POST"]),
     Route("/v1/heartbeat",pulse,methods=["POST"]),
     Route("/v1/jobs/next",next_readonly_job,methods=["GET"]),
