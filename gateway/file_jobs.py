@@ -98,6 +98,16 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         device=pick_device(device_id)
     except ValueError as e:
         return {"error":str(e)}
+    if operation in ("write_text", "patch_text", "run_process"):
+        from task_approvals import authorize
+        approval_token = kwargs.pop("approval_token", None)
+        task_id = kwargs.pop("task_id", None)
+        if not task_id:
+            return {"error": "Task ID and owner approval required"}
+        with db_open() as approval_db:
+            if not authorize(approval_db, token=approval_token, device_id=device,
+                             task_id=task_id, operation=operation):
+                return {"error": "Owner approval missing, expired or out of scope"}
     if operation=="run_process":
         from device_registry import list_devices as inventory
         version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
