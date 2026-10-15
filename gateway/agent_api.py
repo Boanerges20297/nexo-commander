@@ -1,0 +1,64 @@
+"""Private agent control-plane: VPN-only enrollment and heartbeat.
+
+No command execution, file access, or remote-control endpoints.
+MUST NOT be published through Traefik or bound on the public host.
+"""
+import os
+import re
+import uuid
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from device_registry import enroll_once, heartbeat
+
+OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
+ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
+
+def _inside_vpn(request: Request) -> bool:
+    return bool(request.client and request.client.host == OWNER_VPN_GATEWAY)
+
+async def health(request: Request):
+    if not _inside_vpn(request) and request.client.host != "127.0.0.1":
+        return JSONResponse({"error":"private network only"}, status_code=403)
+    return JSONResponse({"status":"ok","service":"nexo-agent-hub","version":"0.1.0"})
+
+async def enroll(request: Request):
+    if not _inside_vpn(request) or not ALLOW_FIRST_ENROLL:
+        return JSONResponse({"error":"enrollment disabled"}, status_code=403)
+    try:
+        body = await request.json()
+        device_id = str(uuid.UUID(str(body["device_id"])))
+        hostname = str(body["hostname"]).strip()[:80]
+        platform = str(body.get("platform","windows")).strip()[:80]
+        secret = str(body["secret"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return JSONResponse({"error":"invalid enrollment payload"}, status_code=400)
+    if not hostname or not platform or not re.fullmatch(r"[0-9a-f]{64}",secret):
+        return JSONResponse({"error":"invalid enrollment fields"}, status_code=400)
+    if not enroll_once(device_id,hostname,platform,secret):
+        return JSONResponse({"error":"initial enrollment already consumed"}, status_code=409)
+    return JSONResponse({"enrolled":True,"device_id":device_id}, status_code=201)
+
+async def pulse(request: Request):
+    if not _inside_vpn(request):
+        return JSONResponse({"error":"private network only"}, status_code=403)
+    authorization=request.headers.get("authorization","")
+    if not authorization.startswith("Bearer "):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    try:
+        body=await request.json()
+        device_id=str(uuid.UUID(str(body["device_id"])))
+        version=str(body.get("version","0.1.0"))
+        secret=authorization[7:]
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return JSONResponse({"error":"invalid heartbeat payload"},status_code=400)
+    if not re.fullmatch(r"[0-9a-f]{64}", secret) or not heartbeat(device_id,secret,version):
+        return JSONResponse({"error":"unauthorized device"},status_code=401)
+    return JSONResponse({"ok":True,"next_heartbeat_seconds":60})
+
+app=Starlette(routes=[
+    Route("/v1/health",health,methods=["GET"]),
+    Route("/v1/enroll",enroll,methods=["POST"]),
+    Route("/v1/heartbeat",pulse,methods=["POST"]),
+])
