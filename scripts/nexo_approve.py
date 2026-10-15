@@ -14,7 +14,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
-from task_approvals import issue, revoke
+from task_approvals import issue, revoke, revoke_task
 
 def main():
     parser = argparse.ArgumentParser(description="Local owner-only task approvals")
@@ -25,6 +25,9 @@ def main():
     grant.add_argument("--ops", required=True)
     grant.add_argument("--minutes", type=int, default=15)
     grant.add_argument("--destructive", action="store_true")
+    revoke_by_task = commands.add_parser("revoke-task")
+    revoke_by_task.add_argument("--device", required=True)
+    revoke_by_task.add_argument("--task", required=True)
     remove = commands.add_parser("revoke")
     remove.add_argument("--token", required=True)
     args = parser.parse_args()
@@ -48,11 +51,16 @@ def main():
             print("Destructive:", args.destructive)
             if input("Type APPROVE to grant: ") != "APPROVE":
                 parser.error("Not approved")
-            token = issue(db, owner_verified=True, device_id=args.device,
+            issue(db, owner_verified=True, device_id=args.device,
                           task_id=args.task, operations=operations,
                           ttl_seconds=args.minutes * 60,
                           destructive=args.destructive)
-            print("One-time display of approval token:", token)
+            print("Approved owner task:", args.task)
+            print("MCP calls can now use this grant without exchanging a token.")
+        elif args.command == "revoke-task":
+            if input("Type REVOKE to cancel this task: ") != "REVOKE":
+                parser.error("Not confirmed")
+            print("Revoked:", revoke_task(db, device_id=args.device, task_id=args.task))
         else:
             print("Revoked:", bool(revoke(db, args.token)))
 
