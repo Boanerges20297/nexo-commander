@@ -52,10 +52,42 @@ function SetupLauncher {
 function TestCode {
     $python=PythonExe
     if (-not (Test-Path $agent)) { Fail 'Codigo do agente ausente.' }
-    foreach ($pattern in @('test_readonly_security.py','test_project_files.py')) {
+    foreach ($pattern in @('test_readonly_security.py','test_project_files.py','test_remote_process.py')) {
         & $python -m unittest discover -s (Join-Path $source 'tests') -p $pattern
         if ($LASTEXITCODE -ne 0) { Fail ('Testes nao passaram: '+$pattern) }
     }
+}
+function ControlGrant {
+    $grant=Join-Path $homeDir 'control-grant.json'
+    if ($ExtraArgs.Count -eq 0 -or $ExtraArgs[0] -eq 'status') {
+        if (-not (Test-Path $grant)) { Write-Host 'Controle remoto de processos: desabilitado.'; return }
+        try {
+            $value=Get-Content -LiteralPath $grant -Raw -Encoding UTF8 | ConvertFrom-Json
+            $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($value.capability -eq 'process' -and $value.expires_at -gt $now) {
+                Write-Host ('Controle remoto de processos habilitado ate UNIX '+$value.expires_at)
+            } else { Write-Host 'Controle remoto de processos: expirado.' }
+        } catch { Write-Host 'Controle remoto de processos: configuracao invalida.' }
+        return
+    }
+    if ($ExtraArgs[0] -eq 'off') {
+        Remove-Item -LiteralPath $grant -Force -ErrorAction SilentlyContinue
+        Write-Host 'Controle remoto de processos desabilitado.'
+        return
+    }
+    if ($ExtraArgs[0] -ne 'on') { Fail 'Use: nexo control on [minutos]|off|status' }
+    if (-not (Test-Path -LiteralPath $config)) { Fail 'Dispositivo ainda nao cadastrado.' }
+    $minutes=30
+    if ($ExtraArgs.Count -gt 1) {
+        if (-not [int]::TryParse($ExtraArgs[1],[ref]$minutes)) { Fail 'Duracao invalida.' }
+    }
+    if ($minutes -lt 1 -or $minutes -gt 120) { Fail 'Duracao permitida: 1 a 120 minutos.' }
+    $until=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+60*$minutes
+    $record=@{capability='process'; expires_at=[int64]$until} | ConvertTo-Json -Compress
+    New-Item -ItemType Directory -Path $homeDir -Force | Out-Null
+    [IO.File]::WriteAllText($grant,$record,(New-Object Text.UTF8Encoding($false)))
+    Write-Host ("Controle remoto habilitado nesta maquina por $minutes minutos.")
+    Write-Host 'Comandos executados herdam os privilegios do usuario Windows.'
 }
 function AutoStart([bool]$enabled) {
     if ($enabled) {
@@ -135,6 +167,7 @@ try {
         'doctor' { Status; if (Test-Path $log) { Write-Host '--- log ---'; Get-Content $log -Tail 10 } }
         'diagnose' { Status; if (Test-Path $log) { Get-Content $log -Tail 10 } }
         'logs' { if (Test-Path $log) { Get-Content $log -Tail 30 } else { Write-Host 'Sem log.' } }
+        'control' { ControlGrant }
         'autostart' {
             if ($ExtraArgs.Count -ne 1 -or $ExtraArgs[0] -notin @('on','off')) { Fail 'Use: nexo autostart on|off' }
             AutoStart ($ExtraArgs[0] -eq 'on')
@@ -162,6 +195,7 @@ try {
             Write-Host 'nexo logs      - ultimas 30 linhas'
             Write-Host 'nexo update    - sincroniza Git, testa e reinicia'
             Write-Host 'nexo autostart on|off'
+            Write-Host 'nexo control on [minutos]|off|status - permissao temporaria para processos remotos'
         }
     }
 } catch { Write-Error $_.Exception.Message; exit 1 }
