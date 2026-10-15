@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Owner-side NEXO approval CLI. Run locally on the Gateway host, never as an MCP tool.
-
-Examples:
-  python3 scripts/nexo_approve.py issue --device DEVICE --task TASK --ops write_text,patch_text
-  python3 scripts/nexo_approve.py revoke --token TOKEN
-
-Keep the printed token private. It is not stored in plaintext.
-"""
+"""Owner-only interactive task approval CLI (not exposed as an MCP tool)."""
 import argparse
 import os
 from pathlib import Path
@@ -15,6 +8,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
 from task_approvals import issue, revoke, revoke_task
+
+def resolve_device(db, identifier):
+    rows = db.execute("SELECT device_id,revoked FROM devices WHERE device_id=? OR hostname=?",
+                      (identifier, identifier)).fetchall()
+    if len(rows) != 1 or rows[0][1]:
+        raise ValueError("Unknown, revoked or ambiguous device")
+    return rows[0][0]
 
 def main():
     parser = argparse.ArgumentParser(description="Local owner-only task approvals")
@@ -40,18 +40,18 @@ def main():
     with sqlite3.connect(str(db_path), isolation_level=None) as db:
         if args.command == "issue":
             operations = [part.strip() for part in args.ops.split(",")]
-            row = db.execute("SELECT revoked FROM devices WHERE device_id=?",
-                             (args.device,)).fetchone()
-            if row is None or row[0]:
-                parser.error("Unknown or revoked device")
-            print("Device:", args.device)
+            try:
+                device_id = resolve_device(db, args.device)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print("Device:", args.device, "("+device_id+")")
             print("Task:", args.task)
             print("Operations:", ", ".join(operations))
             print("Duration:", args.minutes, "minutes")
             print("Destructive:", args.destructive)
             if input("Type APPROVE to grant: ") != "APPROVE":
                 parser.error("Not approved")
-            issue(db, owner_verified=True, device_id=args.device,
+            issue(db, owner_verified=True, device_id=device_id,
                           task_id=args.task, operations=operations,
                           ttl_seconds=args.minutes * 60,
                           destructive=args.destructive)
@@ -60,7 +60,11 @@ def main():
         elif args.command == "revoke-task":
             if input("Type REVOKE to cancel this task: ") != "REVOKE":
                 parser.error("Not confirmed")
-            print("Revoked:", revoke_task(db, device_id=args.device, task_id=args.task))
+            try:
+                device_id = resolve_device(db, args.device)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print("Revoked:", revoke_task(db, device_id=device_id, task_id=args.task))
         else:
             print("Revoked:", bool(revoke(db, args.token)))
 
