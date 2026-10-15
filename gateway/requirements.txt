@@ -1,2 +1,2 @@
 fastmcp==3.4.8
-webauthn==2.2.0
+webauthn==2.6.0
