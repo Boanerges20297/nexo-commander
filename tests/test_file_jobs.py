@@ -61,5 +61,43 @@ class FileJobSafety(unittest.TestCase):
         self.assertEqual(outcomes[0]["items"][0]["name"],"app")
 
 
+    def test_read_text_offset_round_trip(self):
+        outcomes=[]
+        th=threading.Thread(target=lambda:outcomes.append(
+            file_jobs.queue_and_wait("read_text","teste_nexo.txt",self.device,start_line=3)
+        ))
+        th.start()
+        task=None
+        until=time.monotonic()+5
+        while time.monotonic()<until:
+            task=file_jobs.claim(self.device,self.secret)
+            if task:
+                break
+            time.sleep(.05)
+        self.assertIsNotNone(task)
+        self.assertEqual(task["operation"],"read_text")
+        self.assertEqual(task["path"],"teste_nexo.txt")
+        self.assertEqual(task["start_line"],3)
+        self.assertTrue(file_jobs.complete(self.device,self.secret,task["job_id"],{
+            "content":"terceira linha","start_line":3
+        }))
+        th.join(timeout=5)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(outcomes[0]["content"],"terceira linha")
+
+    def test_gateway_read_file_routes_to_file_jobs(self):
+        # Guard against reintroducing the legacy readonly_jobs queue.
+        import ast
+        tree=ast.parse((HERE/"gateway"/"server.py").read_text(encoding="utf-8"))
+        routes=[node for node in tree.body
+                if isinstance(node,ast.AsyncFunctionDef) and node.name=="read_file"]
+        self.assertEqual(len(routes),1)
+        imports=[(node.module,alias.name)
+                 for node in ast.walk(routes[0])
+                 if isinstance(node,ast.ImportFrom)
+                 for alias in node.names if alias.name=="queue_and_wait"]
+        self.assertEqual(imports,[("file_jobs","queue_and_wait")])
+
+
 if __name__=="__main__":
     unittest.main()
