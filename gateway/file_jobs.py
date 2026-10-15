@@ -13,7 +13,7 @@ import uuid
 
 from device_registry import connection, list_devices, token_hash
 
-ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text"))
+ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text","run_process"))
 MAX_REQUEST_BYTES=100_000
 MAX_RESULT_BYTES=27_000
 WAIT_SECONDS=25
@@ -47,7 +47,7 @@ def authenticate(db, device_id, secret):
 
 def pick_device(wanted):
     # Do not route Desktop/Projetos operations to legacy NEXO/source agents.
-    found=[d for d in list_devices() if d["status"]=="online" and str(d.get("agent_version","")).startswith("0.3.")]
+    found=[d for d in list_devices() if d["status"]=="online" and str(d.get("agent_version","")).startswith(("0.3.","0.4."))]
     if wanted:
         if not any(d["id"]==wanted for d in found):
             raise ValueError("Dispositivo offline ou agente anterior a 0.3.0")
@@ -66,6 +66,16 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         expected=kwargs.get("expected_sha256")
         if not isinstance(expected,str) or (expected!="NEW" and not HEX.fullmatch(expected)):
             return {"error":"Forneca expected_sha256 do read_file, ou NEW para criacao"}
+    if operation=="run_process":
+        argv=kwargs.get("argv")
+        workdir=kwargs.get("workdir","")
+        timeout=kwargs.get("timeout_seconds",10)
+        if (not isinstance(argv,list) or not 1 <= len(argv) <= 32 or
+                not all(isinstance(a,str) and 0 < len(a) <= 2000 and "\x00" not in a for a in argv)):
+            return {"error":"Argumentos do processo invalidos"}
+        if (not isinstance(workdir,str) or len(workdir)>240 or
+                isinstance(timeout,bool) or not isinstance(timeout,int) or not 1<=timeout<=12):
+            return {"error":"Diretorio ou timeout invalido"}
     if operation=="read_text":
         start=kwargs.get("start_line",1)
         if not isinstance(start,int) or isinstance(start,bool) or start<1:
@@ -81,6 +91,11 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         device=pick_device(device_id)
     except ValueError as e:
         return {"error":str(e)}
+    if operation=="run_process":
+        from device_registry import list_devices as inventory
+        version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
+        if not version.startswith("0.4."):
+            return {"error":"Agente 0.4 requerido para controle remoto"}
     job=str(uuid.uuid4())
     with db_open() as db:
         now=int(time.time())
