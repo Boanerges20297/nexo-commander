@@ -12,6 +12,7 @@ import uuid
 
 from device_registry import connection, list_devices
 from process_policy import approved as process_allowed
+from command_audit import append as audit_append, digest as audit_digest
 
 PENDING_SECONDS = 20 * 60
 MAX_PENDING_PER_DEVICE = 6
@@ -92,6 +93,10 @@ def request_command(*, device_id, task_id, description, argv, workdir="", timeou
             (rid, device_id, task_id, description.strip(),
              json.dumps(argv, ensure_ascii=False, separators=(",", ":")),
              workdir, timeout_seconds, now, now + PENDING_SECONDS))
+        audit_append(db, event="requested", device_id=device_id,
+                     request_id=rid, task_id=task_id,
+                     payload_sha256=audit_digest({"argv": argv, "workdir": workdir,
+                                                  "timeout_seconds": timeout_seconds}))
         db.execute("COMMIT")
     return {"request_id": rid, "status": "pending", "owner_url": BASE + "/approve",
             "scope": "one exact diagnostic command, one execution"}
@@ -187,6 +192,12 @@ def owner_action(db, *, action, request_id):
                       WHERE request_id=?""",
                    ("queued" if action == "approve" else "rejected",
                     job_id if action == "approve" else None,request_id))
+        audit_append(db, event="approved" if action == "approve" else "rejected",
+                     device_id=device, request_id=request_id, task_id=task_id,
+                     job_id=job_id if action == "approve" else "",
+                     payload_sha256=audit_digest({
+                        "argv": json.loads(argv_json), "workdir": workdir,
+                        "timeout_seconds": timeout}))
     else:
         if status != "queued" or not job_id:
             db.execute("ROLLBACK")
@@ -200,6 +211,11 @@ def owner_action(db, *, action, request_id):
             return False
         db.execute("""UPDATE nexo_command_requests SET status='revoked'
                       WHERE request_id=?""",(request_id,))
+        audit_append(db, event="cancelled", device_id=device,
+                     request_id=request_id, task_id=task_id, job_id=job_id,
+                     payload_sha256=audit_digest({
+                         "argv": json.loads(argv_json), "workdir": workdir,
+                         "timeout_seconds": timeout}))
     db.execute("COMMIT")
     return True
 
