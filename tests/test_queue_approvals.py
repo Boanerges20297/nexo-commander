@@ -56,6 +56,31 @@ class QueueApprovalTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(result[0]["ok"], True)
 
+    def test_owner_console_grant_works_with_existing_tool_schema(self):
+        from task_approvals import issue
+        with file_jobs.db_open() as db:
+            issue(db, owner_verified=True, device_id=self.device,
+                  task_id="console-grant", operations=["write_text"])
+        results = []
+        worker = threading.Thread(target=lambda: results.append(
+            file_jobs.queue_and_wait("write_text", "workspace/ok.txt", self.device,
+                                     content="safe", expected_sha256="NEW")))
+        worker.start()
+        job = {}
+        for _ in range(100):
+            job = file_jobs.claim(self.device, self.secret) or {}
+            if job:
+                break
+            time.sleep(0.02)
+        self.assertTrue(job)
+        self.assertEqual(job["operation"], "write_text")
+        self.assertNotIn("approval_token", repr(job))
+        self.assertTrue(file_jobs.complete(self.device, self.secret,
+                                           job["job_id"], {"ok": True}))
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(results[0]["ok"])
+
     def test_run_denied_without_approval(self):
         result = file_jobs.queue_and_wait("run_process", "", self.device,
                                           argv=["uname", "-a"], workdir="",
