@@ -1,0 +1,43 @@
+[Unit]
+Description=NEXO independent owner WebAuthn signature broker (NO administrative executor)
+After=nexo-linux-agent.service
+Wants=nexo-linux-agent.service
+
+[Service]
+Type=simple
+User=root
+Group=nexo-agent
+WorkingDirectory=/opt/nexo-releases/broker-webauthn-stage-20261015
+ExecStart=/opt/nexo-releases/broker-webauthn-stage-20261015/venv/bin/python -u /opt/nexo-releases/broker-webauthn-stage-20261015/scripts/nexo_maintenance_broker.py
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=nexo-maintenance
+RuntimeDirectoryMode=0750
+StateDirectory=nexo-maintenance
+StateDirectoryMode=0700
+ReadWritePaths=/run/nexo-maintenance /var/lib/nexo-maintenance
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectClock=yes
+MemoryMax=120M
+TasksMax=12
+
+[Install]
+WantedBy=multi-user.target
