@@ -113,7 +113,7 @@ class OwnerPortalTests(unittest.TestCase):
                 origin=portal.BASE,
                 data={"csrf":csrf,"action":"approve","request_id":rid}))
             self.assertEqual(resp.status_code,303)
-            self.assertEqual(resp.headers.get("location"),"/approve/login")
+            self.assertEqual(resp.headers.get("location"),"/approve")
         with patch.object(portal.time, "time", return_value=started+901):
             asyncio.run(verify())
         with portal._db() as db:
@@ -131,10 +131,34 @@ class OwnerPortalTests(unittest.TestCase):
                 cookie=portal.SESSION_COOKIE+"="+token,origin=portal.BASE,
                 data={"csrf":csrf,"action":"logout"}))
             self.assertEqual(result.status_code,303)
+            self.assertEqual(result.headers.get("location"),"/approve/signed-out")
+            self.assertIn(portal.SESSION_COOKIE+"=",result.headers.get("set-cookie",""))
+            self.assertIn("Max-Age=0",result.headers.get("set-cookie",""))
+            login_view=await self.get(request("GET","/approve",
+                cookie=portal.SESSION_COOKIE+"="+token))
+            self.assertEqual(login_view.status_code,200)
+            self.assertIn("Entrar com GitHub",login_view.body.decode("utf-8"))
+            self.assertNotIn("Autorizações ativas",login_view.body.decode("utf-8"))
+            after_logout=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+token,origin=portal.BASE,
+                data={"csrf":csrf,"action":"approve","request_id":""}))
+            self.assertEqual(after_logout.status_code,303)
+            self.assertEqual(after_logout.headers.get("location"),"/approve")
         asyncio.run(logout())
         with portal._db() as db:
             self.assertIsNone(portal.get_session(db,request("GET","/approve",
                 cookie=portal.SESSION_COOKIE+"="+token)))
+
+    def test_signed_out_page_does_not_start_oauth(self):
+        signed_out=self.fake.routes["/approve/signed-out",("GET",)]
+        async def verify():
+            response=await signed_out(request("GET","/approve/signed-out"))
+            self.assertEqual(response.status_code,200)
+            self.assertIn("Sessão encerrada",response.body.decode("utf-8"))
+            self.assertIn("/approve/login",response.body.decode("utf-8"))
+            self.assertNotIn("github.com/login/oauth/authorize",
+                             response.body.decode("utf-8"))
+        asyncio.run(verify())
 
     def test_login_state_one_use(self):
         with portal._db() as db:
@@ -246,7 +270,9 @@ class OwnerPortalTests(unittest.TestCase):
     def test_unauthenticated_and_csrf_fail_closed(self):
         self.queue()
         async def verify():
-            self.assertEqual((await self.get(request("GET","/approve"))).status_code,302)
+            no_session=await self.get(request("GET","/approve"))
+            self.assertEqual(no_session.status_code,200)
+            self.assertIn("Entrar com GitHub",no_session.body.decode("utf-8"))
             self.assertEqual((await self.post(request("POST","/approve/action",
                 origin="https://example.com",data={"action":"approve"}))).status_code,403)
             with portal._db() as db:
