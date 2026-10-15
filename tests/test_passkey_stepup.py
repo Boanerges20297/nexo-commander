@@ -140,6 +140,16 @@ class StepUpTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM nexo_passkey_credentials").fetchone()[0],1)
 
+    def test_outstanding_ceremonies_are_limited(self):
+        for _ in range(stepup.MAX_ACTIVE_CEREMONIES):
+            start=stepup.begin_enrollment(
+                self.db,self.owner_session,self.secret,now=100)
+            self.assertIn("ceremony_id",start)
+        self.assertIn("error",stepup.begin_enrollment(
+            self.db,self.owner_session,self.secret,now=101))
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM nexo_passkey_credentials").fetchone()[0],0)
+
     def test_missing_passkey_disables_stepup(self):
         self.assertIn("error",stepup.begin_stepup(
             self.db,self.owner_session,self.plan,now=105))
