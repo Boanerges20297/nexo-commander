@@ -41,6 +41,8 @@ ENABLED = os.environ.get("NEXO_APPROVAL_WEB_ENABLED", "no").lower() == "yes"
 
 
 def _hash(value):
+    if not isinstance(value, str) or not value.isascii() or len(value) > 128:
+        raise ValueError("Invalid secret token")
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
@@ -117,7 +119,9 @@ def begin_login(db):
 
 def consume_login(db, state, cookie):
     if not (isinstance(state, str) and isinstance(cookie, str)
-            and 35 <= len(state) <= 100 and hmac.compare_digest(state,cookie)):
+            and 35 <= len(state) <= 100
+            and re.fullmatch(r"[A-Za-z0-9_-]+", state)
+            and hmac.compare_digest(state,cookie)):
         return False
     init(db)
     cursor = db.execute("""UPDATE nexo_portal_login SET used=1
@@ -136,7 +140,8 @@ def begin_session(db):
 
 def get_session(db, request):
     value = request.cookies.get(SESSION_COOKIE)
-    if not isinstance(value, str) or not 35 <= len(value) <= 100:
+    if (not isinstance(value, str) or not 35 <= len(value) <= 100
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", value)):
         return None
     init(db)
     return db.execute("""SELECT csrf FROM nexo_portal_sessions
