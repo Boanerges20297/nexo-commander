@@ -118,6 +118,36 @@ class FileJobSafety(unittest.TestCase):
         self.assertEqual(results[0]["output"],"ok")
 
 
+    def test_remote_search_requires_updated_agent(self):
+        self.assertIn("error",file_jobs.queue_and_wait(
+            "search_files","",self.device,query="report",limit=10
+        ))
+        self.assertTrue(device_registry.heartbeat(self.device,self.secret,"0.4.1"))
+        self.assertIn("error",file_jobs.queue_and_wait(
+            "search_files","",self.device,query="../",limit=10
+        ))
+        output=[]
+        thread=threading.Thread(target=lambda:output.append(
+            file_jobs.queue_and_wait("search_files","",self.device,query="report",limit=10)))
+        thread.start()
+        job=None
+        until=time.monotonic()+5
+        while time.monotonic()<until:
+            job=file_jobs.claim(self.device,self.secret)
+            if job:
+                break
+            time.sleep(.05)
+        self.assertIsNotNone(job)
+        self.assertEqual(job["operation"],"search_files")
+        self.assertEqual(job["query"],"report")
+        self.assertTrue(file_jobs.complete(self.device,self.secret,job["job_id"],{
+            "root":"Desktop/Projetos","items":[{"path":"report/main.py","type":"file"}]
+        }))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(output[0]["items"][0]["path"],"report/main.py")
+
+
     def test_gateway_read_file_routes_to_file_jobs(self):
         # Guard against reintroducing the legacy readonly_jobs queue.
         import ast
