@@ -1,0 +1,210 @@
+"use strict";
+/* NEXO owner passkeys — same-origin only. No localStorage and no admin execution. */
+const csrf = document.querySelector('meta[name="nexo-csrf"]')?.content ?? "";
+const feedback = document.getElementById("enrollment-feedback");
+const state = document.getElementById("enrollment-state");
+const register = document.getElementById("register-passkey");
+const form = document.getElementById("enrollment-form");
+const secretInput = document.getElementById("bootstrap-token");
+const confirmation = document.getElementById("passkey-result");
+
+function report(element, message, type = "info") {
+  if (!element) return;
+  element.textContent = message;
+  element.hidden = false;
+  element.setAttribute("role", type === "error" ? "alert" : "status");
+  element.style.color = type === "error" ? "#ffc8c8" :
+    type === "success" ? "#b1f2cd" : "#eaf0ff";
+  element.style.fontWeight = type === "error" || type === "success" ? "700" : "400";
+}
+function explain(error) {
+  const value = String(error?.message || error || "Falha desconhecida");
+  if (value.includes("Bootstrap verification refused"))
+    return "O segredo não conferiu. Copie exatamente o código gerado no terminal da VPS, sem espaços extras. O cadastro não foi concluído.";
+  if (value.includes("Passkey enrollment unavailable"))
+    return "Cadastro indisponível. Já existe uma passkey ou o limite de tentativas foi atingido. Consulte o estado abaixo; não gere novo segredo.";
+  if (value.includes("WebAuthn registration verification failed"))
+    return "O NEXO recusou a validação da passkey. Mesmo que o Android tenha mostrado sucesso, ela NÃO foi cadastrada no servidor.";
+  if (value.includes("Enrollment ceremony expired"))
+    return "O cadastro expirou ou a sessão mudou. Entre novamente e confira o estado antes de tentar.";
+  if (value.includes("Owner session expired"))
+    return "Sessão do GitHub no NEXO expirou. Entre novamente pelo painel.";
+  if (value.includes("Too many active ceremonies"))
+    return "Há muitos cadastros pendentes. Aguarde alguns minutos e atualize a página.";
+  if (error?.name === "NotAllowedError")
+    return "Confirmação cancelada ou expirada no Android. Nenhuma passkey foi cadastrada.";
+  if (error?.name === "SecurityError")
+    return "Este navegador não permite WebAuthn neste contexto. Abra o NEXO diretamente no Chrome, por HTTPS.";
+  return value;
+}
+async function api(payload) {
+  const response = await fetch("/approve/passkeys/api", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-NEXO-CSRF": csrf },
+    body: JSON.stringify(payload),
+  });
+  let body;
+  try { body = await response.json(); }
+  catch { throw new Error("O NEXO não retornou uma resposta válida."); }
+  if (!response.ok || body.error)
+    throw new Error(body.error || "O NEXO recusou o pedido (HTTP " + response.status + ").");
+  return body;
+}
+function decode(value) {
+  if (typeof value !== "string") throw new Error("Desafio WebAuthn inválido.");
+  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "=")),
+                         c => c.charCodeAt(0));
+}
+function encode(raw) {
+  if (raw == null) return null;
+  let bytes = "";
+  for (const b of new Uint8Array(raw)) bytes += String.fromCharCode(b);
+  return btoa(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function creationOptions(options) {
+  options.challenge = decode(options.challenge);
+  options.user.id = decode(options.user.id);
+  for (const item of options.excludeCredentials || []) item.id = decode(item.id);
+  return options;
+}
+function assertionOptions(options) {
+  options.challenge = decode(options.challenge);
+  for (const item of options.allowCredentials || []) item.id = decode(item.id);
+  return options;
+}
+function showServerState(status, successMessage = "") {
+  if (!state) return;
+  if (status.enrolled) {
+    state.textContent = "✓ Passkey cadastrada e confirmada no servidor.";
+    state.style.color = "#b1f2cd";
+    if (form) form.hidden = true;
+    report(feedback, successMessage ||
+      "A chave pública foi registrada com sucesso. Operações administrativas continuam desabilitadas.", "success");
+  } else if (!status.can_enroll) {
+    state.textContent = "Passkey NÃO cadastrada.";
+    state.style.color = "#ffc8c8";
+    if (form) form.hidden = true;
+    report(feedback, "O cadastro não foi concluído e novas tentativas estão indisponíveis. Não gere outro segredo: é necessária recuperação supervisionada na VPS.", "error");
+  } else {
+    state.textContent = "Passkey ainda NÃO cadastrada no servidor.";
+    state.style.color = "#eaf0ff";
+    if (form) form.hidden = false;
+  }
+}
+async function refreshStatus() {
+  const status = await api({ action: "status" });
+  showServerState(status);
+  return status;
+}
+if (state) {
+  refreshStatus().catch(error => report(feedback,
+    "Não foi possível consultar o estado do NEXO: " + explain(error), "error"));
+}
+if (register) register.addEventListener("click", async () => {
+  if (!navigator.credentials?.create || !window.PublicKeyCredential) {
+    report(feedback, "Este navegador não oferece WebAuthn. Abra a página no Chrome atualizado do Android.", "error");
+    return;
+  }
+  const token = secretInput?.value?.trim() || "";
+  if (token.length < 40 || token.length > 100) {
+    report(feedback, "Informe o segredo completo gerado no terminal da VPS (não é o código do GitHub).", "error");
+    return;
+  }
+  register.disabled = true;
+  register.setAttribute("aria-busy", "true");
+  const old = register.textContent;
+  register.textContent = "Validando segredo...";
+  if (secretInput) secretInput.value = "";
+  report(feedback, "Verificando o segredo com o servidor...");
+  try {
+    const existing = await api({ action: "status" });
+    if (existing.enrolled) { showServerState(existing); return; }
+    if (!existing.can_enroll) throw new Error("Passkey enrollment unavailable");
+    const started = await api({ action: "begin_enrollment", bootstrap_token: token });
+    register.textContent = "Aguardando biometria...";
+    report(feedback, "Segredo aceito. Confirme a criação da passkey no Android. Depois o NEXO ainda precisa validar o cadastro.");
+    const credential = await navigator.credentials.create({
+      publicKey: creationOptions(started.options),
+    });
+    if (!credential) throw new Error("Cadastro cancelado pelo Android.");
+    register.textContent = "Confirmando no servidor...";
+    report(feedback, "Android confirmado. Verificando a assinatura e gravando a chave pública no NEXO...");
+    const response = {
+      id: credential.id, rawId: encode(credential.rawId), type: credential.type,
+      response: {
+        attestationObject: encode(credential.response.attestationObject),
+        clientDataJSON: encode(credential.response.clientDataJSON),
+        transports: credential.response.getTransports?.() ?? [],
+      },
+      clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      authenticatorAttachment: credential.authenticatorAttachment ?? null,
+    };
+    const result = await api({
+      action: "complete_enrollment", ceremony_id: started.ceremony_id, response,
+    });
+    if (!result.enrolled) throw new Error("O NEXO não confirmou o cadastro.");
+    const verified = await api({ action: "status" });
+    if (!verified.enrolled) throw new Error("O servidor ainda não registrou a passkey.");
+    showServerState(verified, "Passkey cadastrada com sucesso! O NEXO confirmou o registro no banco de dados. Não é necessário cadastrar outra.");
+    feedback?.focus();
+  } catch (error) {
+    report(feedback, explain(error), "error");
+    try {
+      const actual = await api({ action: "status" });
+      if (actual.enrolled) showServerState(actual);
+      else if (!actual.can_enroll) showServerState(actual);
+    } catch {}
+    feedback?.focus();
+  } finally {
+    register.disabled = false;
+    register.removeAttribute("aria-busy");
+    register.textContent = old;
+  }
+});
+document.querySelectorAll("[data-passkey-plan]").forEach(button => {
+  button.addEventListener("click", async () => {
+    if (!navigator.credentials?.get) {
+      report(confirmation, "O navegador não suporta autenticação WebAuthn.", "error");
+      return;
+    }
+    button.disabled = true;
+    const old = button.textContent;
+    button.textContent = "Aguardando biometria...";
+    try {
+      const started = await api({
+        action: "begin_stepup", plan_id: button.dataset.passkeyPlan,
+      });
+      report(confirmation, "Confirme sua identidade no Android. Nenhum serviço será reiniciado.");
+      const credential = await navigator.credentials.get({
+        publicKey: assertionOptions(started.options),
+      });
+      if (!credential) throw new Error("Confirmação cancelada pelo Android.");
+      button.textContent = "Validando assinatura...";
+      const response = {
+        id: credential.id, rawId: encode(credential.rawId), type: credential.type,
+        response: {
+          authenticatorData: encode(credential.response.authenticatorData),
+          clientDataJSON: encode(credential.response.clientDataJSON),
+          signature: encode(credential.response.signature),
+          userHandle: encode(credential.response.userHandle),
+        },
+        clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      };
+      const completed = await api({
+        action: "complete_stepup", ceremony_id: started.ceremony_id, response,
+      });
+      if (!completed.verified) throw new Error("A confirmação não foi validada.");
+      report(confirmation, "✓ Identidade confirmada por passkey. Este é apenas um teste: nenhuma operação administrativa foi executada.", "success");
+      confirmation?.focus();
+    } catch (error) {
+      report(confirmation, explain(error), "error");
+      confirmation?.focus();
+    } finally {
+      button.disabled = false;
+      button.textContent = old;
+    }
+  });
+});
