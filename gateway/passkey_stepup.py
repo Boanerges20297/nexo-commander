@@ -26,6 +26,7 @@ AUTH_TTL=90
 MAX_BOOTSTRAP_ATTEMPTS=5
 MAX_CREDENTIALS=1  # No additional passkey enrollment without prior credential proof
 MAX_ASSERTION_BYTES=16384
+RP_ID="nexo.neuro-diagnosis.tech"
 
 
 def _b64(value):
@@ -42,6 +43,7 @@ def rp_config():
     origin=os.environ.get("NEXO_PUBLIC_BASE_URL","")
     parsed=urlsplit(origin)
     if (parsed.scheme!="https" or not parsed.hostname
+            or parsed.hostname.lower()!=RP_ID
             or parsed.username or parsed.password
             or parsed.path not in ("","/")
             or parsed.query or parsed.fragment or parsed.port not in (None,443)):
