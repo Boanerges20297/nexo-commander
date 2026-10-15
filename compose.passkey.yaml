@@ -1,0 +1,13 @@
+# Optional WebAuthn enrollment overlay. NEVER include by default.
+# The 256-bit bootstrap token is shown only on the VPS console, and only
+# its SHA256 is stored in /etc/nexo/nexo-passkey.env (root:root 0600).
+#
+# docker compose --env-file /etc/nexo/nexo-compose.env \
+#   --env-file /etc/nexo/nexo-passkey.env \
+#   -f compose.yaml -f compose.oauth.yaml -f compose.https.yaml \
+#   -f compose.vpn.yaml -f compose.approval.yaml -f compose.passkey.yaml up -d gateway
+services:
+  gateway:
+    environment:
+      NEXO_PASSKEY_ENABLED: "yes"
+      NEXO_PASSKEY_BOOTSTRAP_SHA256: ${NEXO_PASSKEY_BOOTSTRAP_SHA256:?Run VPS bootstrap setup before enabling}
