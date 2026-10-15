@@ -87,6 +87,21 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         start=kwargs.get("start_line",1)
         if not isinstance(start,int) or isinstance(start,bool) or start<1:
             return {"error":"Linha inicial invalida"}
+    try:
+        device=pick_device(device_id)
+    except ValueError as exc:
+        return {"error":str(exc)}
+    # Authorization metadata must never be persisted in device job payloads.
+    approval_token=kwargs.pop("approval_token",None)
+    task_id=kwargs.pop("task_id",None)
+    if operation in ("write_text","patch_text","run_process"):
+        from task_approvals import authorize
+        if not task_id:
+            return {"error":"Task ID and owner approval required"}
+        with db_open() as approval_db:
+            if not authorize(approval_db, token=approval_token, device_id=device,
+                             task_id=task_id, operation=operation):
+                return {"error":"Owner approval missing, expired or out of scope"}
     task={"operation":operation,"path":path,**kwargs}
     try:
         raw=json.dumps(task,ensure_ascii=False)
@@ -94,20 +109,6 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         return {"error":"Solicitacao invalida"}
     if len(raw.encode("utf-8"))>MAX_REQUEST_BYTES:
         return {"error":"Solicitacao maior que 100 KB"}
-    try:
-        device=pick_device(device_id)
-    except ValueError as e:
-        return {"error":str(e)}
-    if operation in ("write_text", "patch_text", "run_process"):
-        from task_approvals import authorize
-        approval_token = kwargs.pop("approval_token", None)
-        task_id = kwargs.pop("task_id", None)
-        if not task_id:
-            return {"error": "Task ID and owner approval required"}
-        with db_open() as approval_db:
-            if not authorize(approval_db, token=approval_token, device_id=device,
-                             task_id=task_id, operation=operation):
-                return {"error": "Owner approval missing, expired or out of scope"}
     if operation=="run_process":
         from device_registry import list_devices as inventory
         version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
