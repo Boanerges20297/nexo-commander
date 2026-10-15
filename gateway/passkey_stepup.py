@@ -25,6 +25,7 @@ REG_TTL=180
 AUTH_TTL=90
 MAX_BOOTSTRAP_ATTEMPTS=5
 MAX_CREDENTIALS=1  # No additional passkey enrollment without prior credential proof
+MAX_ACTIVE_CEREMONIES=4
 MAX_ASSERTION_BYTES=16384
 RP_ID="nexo.neuro-diagnosis.tech"
 
@@ -163,6 +164,14 @@ def begin_enrollment(db,session_hash,bootstrap_token,now=None):
     now=int(time.time()) if now is None else now
     init(db)
     db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM nexo_passkey_ceremonies WHERE expires<?",
+               (now-86400,))
+    count=db.execute("""SELECT count(*) FROM nexo_passkey_ceremonies
+          WHERE session_hash=? AND consumed=0 AND expires>?""",
+          (session_hash,now)).fetchone()[0]
+    if count>=MAX_ACTIVE_CEREMONIES:
+        db.execute("ROLLBACK")
+        return {"error":"Too many active ceremonies"}
     row=db.execute("SELECT used,attempts FROM nexo_passkey_bootstrap WHERE id=1").fetchone()
     active=db.execute("SELECT count(*) FROM nexo_passkey_credentials WHERE revoked=0").fetchone()[0]
     if active>=MAX_CREDENTIALS or row[0] or row[1]>=MAX_BOOTSTRAP_ATTEMPTS:
@@ -300,6 +309,14 @@ def begin_stepup(db,session_hash,plan_id,now=None):
         seed,sort_keys=True,separators=(",",":")).encode()).digest()
     ceremony=str(uuid.uuid4())
     db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM nexo_passkey_ceremonies WHERE expires<?",
+               (now-86400,))
+    active=db.execute("""SELECT count(*) FROM nexo_passkey_ceremonies
+        WHERE session_hash=? AND consumed=0 AND expires>?""",
+        (session_hash,now)).fetchone()[0]
+    if active>=MAX_ACTIVE_CEREMONIES:
+        db.execute("ROLLBACK")
+        return {"error":"Too many active ceremonies"}
     db.execute("""INSERT INTO nexo_passkey_ceremonies
         VALUES (?,?, 'stepup',?,?,?, ?,0)""",
         (ceremony,session_hash,challenge,plan["plan_id"],
