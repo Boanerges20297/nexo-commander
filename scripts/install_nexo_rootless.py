@@ -50,8 +50,8 @@ def require_root_and_sources():
             raise RuntimeError("Missing or unsafe release file: "+str(file))
     if not VARLIB.is_dir() or not WORKSPACE.is_dir():
         raise RuntimeError("Missing NEXO workspace")
-    if RELEASE.owner() if hasattr(RELEASE,"owner") else False:
-        pass
+    if RELEASE.is_symlink() or RELEASE.stat().st_uid != 0:
+        raise RuntimeError("Release must be a root-owned regular directory")
 
 
 def no_links(path):
