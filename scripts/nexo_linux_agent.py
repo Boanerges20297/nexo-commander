@@ -33,7 +33,13 @@ def scoped(raw):
     if not path.is_relative_to(ROOT):raise ValueError('Outside NEXO root')
     return path
 def handle(job):
-    op=job.get('operation');path=scoped(job.get('path',''))
+    op=job.get('operation')
+    # Rootless agent may FORWARD owner signature previews, never execute
+    # privileged operations or read the broker's root-only public-key pin.
+    if op in ('broker_prepare','broker_prove'):
+        from nexo_maintenance_client import bridge
+        return bridge(job)
+    path=scoped(job.get('path',''))
     if op=='list_dir':
         if not path.is_dir():raise ValueError('Not a directory')
         return {'entries':[{'name':p.name,'type':'directory' if p.is_dir() else 'file'} for p in sorted(path.iterdir()) if not p.name.startswith('.') and p.name.lower() not in DENIED and not p.is_symlink()][:120]}
