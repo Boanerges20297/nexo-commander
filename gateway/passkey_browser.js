@@ -208,3 +208,67 @@ document.querySelectorAll("[data-passkey-plan]").forEach(button => {
     }
   });
 });
+
+/* Independent broker proof: a second WebAuthn signature, not a maintenance grant.
+   This button exists only when the owner explicitly enabled the proof-only
+   broker bridge in the Gateway configuration. */
+document.querySelectorAll("[data-broker-plan]").forEach(button => {
+  button.addEventListener("click", async () => {
+    if (!navigator.credentials?.get || !window.PublicKeyCredential) {
+      report(confirmation, "Este navegador não permite testar a passkey.", "error");
+      return;
+    }
+    const old = button.textContent;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "Solicitando desafio ao broker...";
+    try {
+      const started = await api({
+        action: "begin_broker_proof",
+        plan_id: button.dataset.brokerPlan,
+      });
+      if (started.executable !== false || !started.options?.challenge)
+        throw new Error("Desafio inválido recebido do broker");
+      report(confirmation,
+        "O broker gerou um desafio para " + started.plan.operation +
+        " em " + started.plan.target +
+        ". Confirme no Android. NÃO será executada nenhuma operação.");
+      button.textContent = "Aguardando passkey...";
+      const credential = await navigator.credentials.get({
+        publicKey: assertionOptions(started.options),
+      });
+      if (!credential) throw new Error("Confirmação cancelada no Android.");
+      button.textContent = "Broker validando assinatura...";
+      const response = {
+        id: credential.id, rawId: encode(credential.rawId),
+        type: credential.type,
+        response: {
+          authenticatorData: encode(credential.response.authenticatorData),
+          clientDataJSON: encode(credential.response.clientDataJSON),
+          signature: encode(credential.response.signature),
+          userHandle: encode(credential.response.userHandle),
+        },
+        clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      };
+      const finished = await api({
+        action: "complete_broker_proof",
+        challenge_id: started.challenge_id,
+        response,
+      });
+      if (finished.source !== "root-broker" || finished.verified !== true ||
+          finished.executable !== false)
+        throw new Error("O broker não confirmou a assinatura.");
+      report(confirmation,
+        "✓ Assinatura validada INDEPENDENTEMENTE pelo broker da VPS. " +
+        "A operação continua bloqueada e NADA foi executado.", "success");
+      confirmation?.focus();
+    } catch (error) {
+      report(confirmation, explain(error), "error");
+      confirmation?.focus();
+    } finally {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      button.textContent = old;
+    }
+  });
+});
