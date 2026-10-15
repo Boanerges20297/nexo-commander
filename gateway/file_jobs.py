@@ -95,12 +95,15 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     approval_token=kwargs.pop("approval_token",None)
     task_id=kwargs.pop("task_id",None)
     if operation in ("write_text","patch_text","run_process"):
-        from task_approvals import authorize
-        if not task_id:
-            return {"error":"Task ID and owner approval required"}
+        from task_approvals import authorize, active_task
         with db_open() as approval_db:
-            if not authorize(approval_db, token=approval_token, device_id=device,
-                             task_id=task_id, operation=operation):
+            if task_id is None and approval_token is None:
+                task_id = active_task(approval_db, device_id=device, operation=operation)
+                if task_id is None:
+                    return {"error":"No unique active owner-approved task"}
+            elif not (task_id and approval_token and authorize(
+                    approval_db, token=approval_token, device_id=device,
+                    task_id=task_id, operation=operation)):
                 return {"error":"Owner approval missing, expired or out of scope"}
     task={"operation":operation,"path":path,**kwargs}
     try:
