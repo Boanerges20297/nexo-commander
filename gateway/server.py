@@ -153,6 +153,40 @@ def get_command_execution(request_id: str) -> dict[str, object]:
         return result(db, request_id)
 
 
+
+@mcp.tool()
+def get_command_audit(limit: int = 20) -> dict[str, object]:
+    """Read command audit metadata and verify the SHA-256 event chain.
+
+    Contains no command stdout/stderr, raw arguments or credentials.
+    Available only via the owner-authenticated MCP connection.
+    """
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from contextlib import closing
+    from device_registry import connection
+    from command_audit import recent, verify
+    with closing(connection()) as db:
+        return {"integrity":verify(db), "events":recent(db,limit=limit)}
+
+
+@mcp.tool()
+def prepare_admin_plan(device_id: str, task_id: str, operation: str,
+                       target: str, description: str) -> dict[str, object]:
+    """Preview a narrowly-scoped Linux Docker/service/Git operation.
+
+    This is NOT a request to run or approve it. No privileged command
+    can be queued from this preview. An independent privileged broker and
+    fresh owner confirmation are required before enabling execution.
+    """
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from admin_plans import request_plan
+    return request_plan(device_id=device_id, task_id=task_id,
+                        operation=operation, target=target,
+                        description=description)
+
+
 if MODE == "oauth":
     from approval_portal import attach
     attach(mcp)
