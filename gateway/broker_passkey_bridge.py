@@ -68,13 +68,15 @@ async def begin(session_hash,plan_id):
         challenge_b64=broker["webauthn_challenge"]
         expires=broker["expires"]
         challenge=_decode(challenge_b64)
-        assert _uuid(challenge_id) and len(challenge)==32
-        assert type(expires) is int and now<expires<=now+95
-        assert broker["device_id"]==OWNER_VPS_ID
-        assert broker["plan_id"]==plan["plan_id"]
-        assert broker["operation"]==plan["operation"]
-        assert broker["target"]==plan["target"]
-        assert broker["state"]=="preview_only" and broker["executable"] is False
+        if (not _uuid(challenge_id) or len(challenge)!=32
+                or type(expires) is not int or not now<expires<=now+95
+                or broker["device_id"]!=OWNER_VPS_ID
+                or broker["plan_id"]!=plan["plan_id"]
+                or broker["operation"]!=plan["operation"]
+                or broker["target"]!=plan["target"]
+                or broker["state"]!="preview_only"
+                or broker["executable"] is not False):
+            raise ValueError("Untrusted broker challenge")
     except (KeyError,ValueError,TypeError,AssertionError):
         return {"error":"Broker challenge did not match the requested plan"}
     with closing(connection()) as db:
