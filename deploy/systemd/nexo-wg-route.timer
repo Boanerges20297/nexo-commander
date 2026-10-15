@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore NEXO owner-only WireGuard forwarding after container restart
+
+[Timer]
+OnBootSec=90s
+OnCalendar=*:0/1
+AccuracySec=10s
+Persistent=false
+Unit=nexo-wg-route.service
+
+[Install]
+WantedBy=timers.target
