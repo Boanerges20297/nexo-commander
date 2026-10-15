@@ -129,6 +129,50 @@ class OwnerPortalTests(unittest.TestCase):
         with portal._db() as db:
             self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
 
+    def test_privacy_browser_no_origin_headers_with_real_csrf(self):
+        request_id=self.queue()["request_id"]
+        with portal._db() as db:
+            session=portal.begin_session(db)
+            csrf=portal.get_session(db,request("GET","/approve",
+                   cookie=portal.SESSION_COOKIE+"="+session))[0]
+        async def verify():
+            response=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,
+                data={"csrf":csrf,"action":"approve","request_id":request_id}))
+            self.assertEqual(response.status_code,303)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertEqual(active_task(db,device_id=self.device,operation="write_text"),"test-write")
+
+    def test_cross_site_fetch_metadata_is_refused_even_with_real_csrf(self):
+        request_id=self.queue()["request_id"]
+        with portal._db() as db:
+            session=portal.begin_session(db)
+            csrf=portal.get_session(db,request("GET","/approve",
+                   cookie=portal.SESSION_COOKIE+"="+session))[0]
+        async def verify():
+            response=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,
+                fetch_site="cross-site", fetch_mode="navigate",
+                data={"csrf":csrf,"action":"approve","request_id":request_id}))
+            self.assertEqual(response.status_code,403)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+
+    def test_origin_absent_without_csrf_still_denied(self):
+        request_id=self.queue()["request_id"]
+        with portal._db() as db:
+            session=portal.begin_session(db)
+        async def verify():
+            response=await self.post(request("POST","/approve/action",
+                cookie=portal.SESSION_COOKIE+"="+session,
+                data={"csrf":"guess","action":"approve","request_id":request_id}))
+            self.assertEqual(response.status_code,403)
+        asyncio.run(verify())
+        with portal._db() as db:
+            self.assertIsNone(active_task(db,device_id=self.device,operation="write_text"))
+
     def test_unauthenticated_and_csrf_fail_closed(self):
         self.queue()
         async def verify():
