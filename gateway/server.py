@@ -102,6 +102,14 @@ async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int =
     Arguments are a list (no implicit shell). Working directory starts
     inside Desktop/Projetos but is NOT a filesystem sandbox: processes run
     with the Windows user's privileges. Output is capped at 14 KB.
+
+    STI/Windows allows one Django test module with argv:
+    ['python','manage.py','test','tests.test_example',
+     '--settings=config.settings.test','--noinput']
+    and workdir='somos-o-enigma-web'. Test timeout max 12s.
+    These tests execute Python code and are not an OS sandbox.
+    An active 'nexo control on' on STI is still required; the Linux
+    GitHub approval panel is not used for Windows.
     """
     from file_jobs import queue_and_wait
     return await asyncio.to_thread(
