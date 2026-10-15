@@ -13,7 +13,7 @@ import uuid
 
 from device_registry import connection, list_devices, token_hash
 
-ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text","run_process"))
+ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text","run_process","search_files"))
 MAX_REQUEST_BYTES=100_000
 MAX_RESULT_BYTES=27_000
 WAIT_SECONDS=25
@@ -66,6 +66,13 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         expected=kwargs.get("expected_sha256")
         if not isinstance(expected,str) or (expected!="NEW" and not HEX.fullmatch(expected)):
             return {"error":"Forneca expected_sha256 do read_file, ou NEW para criacao"}
+    if operation=="search_files":
+        query=kwargs.get("query")
+        limit=kwargs.get("limit",30)
+        if (not isinstance(query,str) or not 2 <= len(query) <= 80
+                or "\x00" in query or "/" in query or "\\" in query or
+                isinstance(limit,bool) or not isinstance(limit,int) or not 1 <= limit <= 50):
+            return {"error":"Pesquisa ou limite invalido"}
     if operation=="run_process":
         argv=kwargs.get("argv")
         workdir=kwargs.get("workdir","")
@@ -96,6 +103,11 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
         if not version.startswith("0.4."):
             return {"error":"Agente 0.4 requerido para controle remoto"}
+    if operation=="search_files":
+        from device_registry import list_devices as inventory
+        version=next((d.get("agent_version","") for d in inventory() if d["id"]==device),"")
+        if not version.startswith("0.4.1"):
+            return {"error":"Agente 0.4.1 requerido para pesquisa"}
     job=str(uuid.uuid4())
     with db_open() as db:
         now=int(time.time())
