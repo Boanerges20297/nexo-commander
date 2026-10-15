@@ -16,7 +16,7 @@ BACKUP_VERSIONS = 2
 def target(relative):
     if not isinstance(relative, str) or not relative or len(relative) > 240:
         raise ValueError("Invalid path")
-    if "\\x00" in relative or "\\" in relative:
+    if chr(0) in relative or "\\" in relative:
         raise ValueError("Invalid path")
     parts = relative.split("/")
     if any(p in ("", ".", "..") or p.startswith(".") for p in parts):
