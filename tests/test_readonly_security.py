@@ -80,6 +80,16 @@ class QueueSecurity(unittest.TestCase):
         self.assertIsNone(readonly_jobs.claim(self.did,"b"*64))
         self.assertEqual(readonly_jobs.claim(self.did,self.secret),{})
 
+    @unittest.skipUnless(sys.platform=="win32", "Windows-specific SQLite handle check")
+    def test_sqlite_connections_released(self):
+        # On Windows, this raises WinError 32 if any SQLite connection leaked.
+        self.assertIsNone(readonly_jobs.claim(self.did,"b"*64))
+        self.assertEqual(readonly_jobs.claim(self.did,self.secret),{})
+        dbpath=device_registry.DB
+        moved=dbpath.with_suffix(".moved")
+        dbpath.rename(moved)
+        moved.rename(dbpath)
+
     def test_job_round_trip(self):
         result=[]
         t=threading.Thread(target=lambda:result.append(readonly_jobs.queue_and_wait("list_dir","",self.did)))
