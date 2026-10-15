@@ -1,11 +1,14 @@
 """NEXO privileged maintenance protocol, preview ONLY.
 
 No privileged executor, root shell, restart, or Git mutation is reachable here.
-The second independent owner verification channel is not implemented.
+The independent owner WebAuthn verifier is present; execution is disabled.
 """
 import hashlib, json, os, pwd, secrets, socket, sqlite3, struct, time, uuid
 from contextlib import closing
 from pathlib import Path
+
+from nexo_owner_proof import (PINNED_KEY, challenge_for, encode64,
+                              decode64, verify_assertion)
 
 SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
 DB=Path("/var/lib/nexo-maintenance/challenges.sqlite3")
@@ -35,7 +38,15 @@ def init(db):
         device_id TEXT NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL,
         nonce_hash TEXT NOT NULL, manifest_hash TEXT NOT NULL,
         created INTEGER NOT NULL, expires INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK(state IN ('preview_only','cancelled'))
+        assertion_challenge TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN
+          ('preview_only','proof_pending','signature_verified_preview_only',
+           'denied','cancelled'))
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_maintenance_owner_counter (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        credential_sha256 TEXT NOT NULL,
+        sign_count INTEGER NOT NULL
     )""")
 
 def prepare(db,*,plan_id,device_id,operation,target,now=None):
@@ -64,13 +75,19 @@ def prepare(db,*,plan_id,device_id,operation,target,now=None):
               "nonce":nonce,"expires":expires}
     digest=hashlib.sha256(canonical(manifest)).hexdigest()
     ident=str(uuid.uuid4())
+    challenge = challenge_for(
+        challenge_id=ident, plan_id=plan_id, device_id=device_id,
+        operation=operation, target=target, manifest_sha256=digest,
+        nonce=nonce, expires=expires)
     db.execute("""INSERT INTO nexo_maintenance_challenge
-        VALUES(?,?,?,?,?,?,?,?,?,'preview_only')""",
+        VALUES(?,?,?,?,?,?,?,?,?,?,'preview_only')""",
         (ident,plan_id,device_id,operation,target,
-         hashlib.sha256(nonce.encode()).hexdigest(),digest,now,expires))
+         hashlib.sha256(nonce.encode()).hexdigest(),digest,now,expires,
+         encode64(challenge)))
     db.execute("COMMIT")
     return {"challenge_id":ident,"manifest_sha256":digest,
             "operation":operation,"target":target,"device_id":device_id,
+            "plan_id":plan_id,"webauthn_challenge":encode64(challenge),
             "expires":expires,"state":"preview_only","executable":False}
 
 def inspect(db,challenge_id,now=None):
@@ -98,6 +115,87 @@ def cancel(db,challenge_id):
     db.execute("COMMIT")
     return {"cancelled":bool(changed),"executable":False}
 
+
+def prove_owner_signature(db, challenge_id, response, *, now=None,
+                          trusted_path=PINNED_KEY, expected_uid=0):
+    """Root broker verifies its own challenge with its own pinned COSE key.
+
+    Consume challenge BEFORE crypto verification (failed attempts cannot
+    be retried), and re-check the independent counter under a transaction.
+    No execution, approval token, privileged job or grant is emitted.
+    """
+    if not _uuid(challenge_id) or not isinstance(response,dict):
+        return {"error":"Invalid owner signature request"}
+    now=int(time.time()) if now is None else now
+    if type(now) is not int or now<0:
+        return {"error":"Invalid time"}
+    try:
+        if len(canonical(response))>12000:
+            return {"error":"Owner assertion too large"}
+    except (TypeError, ValueError, OverflowError):
+        return {"error":"Invalid owner assertion"}
+    init(db)
+    db.execute("BEGIN IMMEDIATE")
+    row=db.execute("""SELECT assertion_challenge,expires,state
+        FROM nexo_maintenance_challenge WHERE id=?""",
+        (challenge_id,)).fetchone()
+    if row is None or row[1]<=now or row[2]!="preview_only":
+        db.execute("ROLLBACK")
+        return {"error":"Challenge missing, expired or already used"}
+    db.execute("""UPDATE nexo_maintenance_challenge SET state='proof_pending'
+                  WHERE id=? AND state='preview_only'""",(challenge_id,))
+    pinned=db.execute("""SELECT credential_sha256,sign_count
+          FROM nexo_maintenance_owner_counter WHERE id=1""").fetchone()
+    db.execute("COMMIT")
+
+    fingerprint=pinned[0] if pinned else None
+    previous_count=pinned[1] if pinned else 0
+    try:
+        verified=verify_assertion(response=response,
+            challenge=decode64(row[0],maximum=100),
+            trusted_path=trusted_path,expected_uid=expected_uid,
+            sign_count=previous_count)
+        if fingerprint is not None and verified["credential_sha256"]!=fingerprint:
+            raise PermissionError("Unexpected passkey rotation")
+    except Exception:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""UPDATE nexo_maintenance_challenge SET state='denied'
+            WHERE id=? AND state='proof_pending'""",(challenge_id,))
+        db.execute("COMMIT")
+        return {"error":"Independent broker WebAuthn verification refused",
+                "executable":False}
+
+    db.execute("BEGIN IMMEDIATE")
+    # Refuse a concurrently updated sign counter, even if another
+    # challenge was signed correctly using the same authenticator.
+    current=db.execute("""SELECT credential_sha256,sign_count
+        FROM nexo_maintenance_owner_counter WHERE id=1""").fetchone()
+    state=db.execute("""SELECT state,expires
+        FROM nexo_maintenance_challenge WHERE id=?""",
+        (challenge_id,)).fetchone()
+    unchanged=(current==pinned)
+    if not unchanged or state!=("proof_pending",row[1]) or row[1]<=int(time.time()):
+        db.execute("""UPDATE nexo_maintenance_challenge SET state='denied'
+            WHERE id=? AND state='proof_pending'""",(challenge_id,))
+        db.execute("COMMIT")
+        return {"error":"Broker challenge changed or expired during verification",
+                "executable":False}
+    if current is None:
+        db.execute("""INSERT INTO nexo_maintenance_owner_counter
+            (id,credential_sha256,sign_count) VALUES (1,?,?)""",
+            (verified["credential_sha256"],verified["sign_count"]))
+    else:
+        db.execute("""UPDATE nexo_maintenance_owner_counter SET sign_count=?
+                       WHERE id=1""",(verified["sign_count"],))
+    db.execute("""UPDATE nexo_maintenance_challenge
+        SET state='signature_verified_preview_only'
+        WHERE id=? AND state='proof_pending'""",(challenge_id,))
+    db.execute("COMMIT")
+    return {"signature_valid":True,
+            "state":"signature_verified_preview_only",
+            "challenge_id":challenge_id,"executable":False}
+
+
 def execute(*args,**kwargs):
     raise PermissionError("No owner step-up verifier or privileged executor deployed")
 
@@ -117,7 +215,7 @@ def handle(conn,expected_uid,db):
             if not chunk:
                 break
             data.extend(chunk)
-            if len(data)>2200:
+            if len(data)>14000:
                 return {"error":"Oversized request"}
         request=json.loads(data.decode("utf-8"))
         if not isinstance(request,dict) or not isinstance(request.get("action"),str):
@@ -131,6 +229,10 @@ def handle(conn,expected_uid,db):
             return inspect(db,request["challenge_id"])
         if request["action"]=="cancel" and set(request)=={"action","challenge_id"}:
             return cancel(db,request["challenge_id"])
+        if request["action"]=="prove" and set(request)=={
+                "action","challenge_id","response"}:
+            return prove_owner_signature(db,request["challenge_id"],
+                                         request["response"])
         return {"error":"No authorization or execution method exists"}
     except (OSError,ValueError,UnicodeError,sqlite3.Error,socket.timeout) as exc:
         return {"error":"Maintenance broker refused: "+type(exc).__name__}
