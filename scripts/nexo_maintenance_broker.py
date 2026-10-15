@@ -240,8 +240,18 @@ def handle(conn,expected_uid,db):
 def main():
     if os.geteuid()!=0:
         raise RuntimeError("Isolated broker requires root")
-    uid=pwd.getpwnam(CLIENT).pw_uid
-    gid=pwd.getpwnam(CLIENT).pw_gid
+    configured_uid=os.environ.get("NEXO_AGENT_UID")
+    configured_gid=os.environ.get("NEXO_AGENT_GID")
+    if configured_uid is not None or configured_gid is not None:
+        if (not configured_uid or not configured_gid
+                or not configured_uid.isdecimal() or not configured_gid.isdecimal()
+                or not 1<=int(configured_uid)<=65534
+                or not 1<=int(configured_gid)<=65534):
+            raise RuntimeError("Invalid independent agent UID/GID")
+        uid,gid=int(configured_uid),int(configured_gid)
+    else:
+        uid=pwd.getpwnam(CLIENT).pw_uid
+        gid=pwd.getpwnam(CLIENT).pw_gid
     for path in (SOCKET.parent,DB.parent):
         if path.is_symlink() or not path.is_dir():
             raise RuntimeError("Protected runtime directory unavailable")
