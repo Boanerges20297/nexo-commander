@@ -85,6 +85,39 @@ class FileJobSafety(unittest.TestCase):
         self.assertFalse(th.is_alive())
         self.assertEqual(outcomes[0]["content"],"terceira linha")
 
+    def test_remote_process_queue_requires_version_and_correct_device(self):
+        # Existing v0.3 agents never receive an executable job.
+        self.assertIn("error",file_jobs.queue_and_wait(
+            "run_process","",self.device,
+            argv=["python","-V"],workdir="",timeout_seconds=2
+        ))
+        self.assertTrue(device_registry.heartbeat(self.device,self.secret,"0.4.0"))
+        self.assertIn("error",file_jobs.queue_and_wait(
+            "run_process","",self.device,argv="python -V"
+        ))
+        results=[]
+        t=threading.Thread(target=lambda:results.append(file_jobs.queue_and_wait(
+            "run_process","",self.device,
+            argv=["python","-V"],workdir="",timeout_seconds=2
+        )))
+        t.start()
+        task=None
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            task=file_jobs.claim(self.device,self.secret)
+            if task:
+                break
+            time.sleep(.05)
+        self.assertIsNotNone(task)
+        self.assertEqual(task["operation"],"run_process")
+        self.assertEqual(task["argv"],["python","-V"])
+        self.assertFalse(file_jobs.complete(self.device,"0"*64,task["job_id"],{"exit_code":0}))
+        self.assertTrue(file_jobs.complete(self.device,self.secret,task["job_id"],{"exit_code":0,"output":"ok"}))
+        t.join(timeout=5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(results[0]["output"],"ok")
+
+
     def test_gateway_read_file_routes_to_file_jobs(self):
         # Guard against reintroducing the legacy readonly_jobs queue.
         import ast
