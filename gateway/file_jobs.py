@@ -181,6 +181,9 @@ def claim(device_id,secret):
             db.execute("COMMIT")
             return {}
         db.execute("UPDATE nexo_file_jobs SET state='claimed' WHERE job_id=?",(row[0],))
+        # The audit entry commits with the claim, never afterwards.
+        from command_audit import record_job_event
+        record_job_event(db,row[0],"agent_claimed")
         db.execute("COMMIT")
         return {"job_id":row[0],**json.loads(row[1])}
 
@@ -195,11 +198,20 @@ def complete(device_id,secret,job_id,result):
     if len(raw.encode("utf-8"))>MAX_RESULT_BYTES:
         return False
     with db_open() as db:
+        db.execute("BEGIN IMMEDIATE")
         if not authenticate(db,device_id,secret):
+            db.execute("ROLLBACK")
             return False
         cursor=db.execute(
             "UPDATE nexo_file_jobs SET state='done',result=?,completed=? "
             "WHERE job_id=? AND device_id=? AND state='claimed'",
             (raw,int(time.time()),job_id,device_id)
         )
-        return cursor.rowcount==1
+        if cursor.rowcount!=1:
+            db.execute("ROLLBACK")
+            return False
+        # Store a digest of output, not the output itself, in the audit trail.
+        from command_audit import record_job_event
+        record_job_event(db,job_id,"agent_completed",result=result)
+        db.execute("COMMIT")
+        return True
