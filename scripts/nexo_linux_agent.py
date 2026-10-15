@@ -49,6 +49,21 @@ def handle(job):
         timeout=min(12,max(1,int(job.get('timeout_seconds',10))))
         result=subprocess.run(argv,cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/bin:/bin','HOME':'/nonexistent','GIT_CONFIG_NOSYSTEM':'1'})
         return {'exit_code':result.returncode,'stdout':result.stdout[:12000],'stderr':result.stderr[:2000]}
+    if op=='write_text':
+        from nexo_linux_workspace import write_text
+        return write_text(job.get('path',''),job.get('content'),job.get('expected_sha256'))
+    if op=='patch_text':
+        from nexo_linux_workspace import target,write_text
+        file=target(job.get('path',''))
+        if not file.is_file():raise ValueError('File unavailable')
+        data=file.read_bytes()
+        if len(data)>1_000_000:raise ValueError('File too large')
+        actual=hashlib.sha256(data).hexdigest()
+        if job.get('expected_sha256')!=actual:raise ValueError('SHA-256 conflict')
+        original=data.decode('utf-8')
+        find=job.get('find');replace=job.get('replace')
+        if not isinstance(find,str) or not find or not isinstance(replace,str) or original.count(find)!=1:raise ValueError('Patch must match exactly once')
+        return write_text(job.get('path',''),original.replace(find,replace,1),actual)
     return {'error':'Operation unavailable on Linux agent'}
 def main():
     state=json.loads(CFG.read_text())
