@@ -19,7 +19,8 @@ MAX_BODY = 16500
 PASSKEY_CSP = ("default-src 'none'; style-src 'unsafe-inline'; "
                "script-src 'self'; connect-src 'self'; form-action 'self'; "
                "base-uri 'none'; frame-ancestors 'none'")
-JS_SOURCE = "const utf8 = new TextEncoder();\nconst decode = str => {\n  const s = str.replace(/-/g, \"+\").replace(/_/g, \"/\");\n  const binary = atob(s.padEnd(Math.ceil(s.length / 4) * 4, \"=\"));\n  return Uint8Array.from(binary, c => c.charCodeAt(0));\n};\nconst encode = raw => {\n  if (raw == null) return null;\n  let output = \"\";\n  for (const byte of new Uint8Array(raw)) output += String.fromCharCode(byte);\n  return btoa(output).replace(/\\+/g, \"-\").replace(/\\//g, \"_\").replace(/=+$/, \"\");\n};\nconst csrf = document.querySelector('meta[name=\"nexo-csrf\"]')?.content ?? \"\";\nconst info = document.getElementById(\"passkey-result\");\nconst setInfo = msg => { if (info) info.textContent = msg; };\nasync function action(payload) {\n  const res = await fetch(\"/approve/passkeys/api\", {\n    method: \"POST\", credentials: \"same-origin\",\n    headers: { \"Content-Type\": \"application/json\", \"X-NEXO-CSRF\": csrf },\n    body: JSON.stringify(payload),\n  });\n  if (!res.ok) throw Error(\"Sessão ou confirmação indisponível (\" + res.status + \")\");\n  const data = await res.json();\n  if (data.error) throw Error(data.error);\n  return data;\n}\nfunction creationOptions(opts) {\n  opts.challenge = decode(opts.challenge);\n  opts.user.id = decode(opts.user.id);\n  if (opts.excludeCredentials)\n    opts.excludeCredentials.forEach(item => { item.id = decode(item.id); });\n  return opts;\n}\nfunction assertionOptions(opts) {\n  opts.challenge = decode(opts.challenge);\n  if (opts.allowCredentials)\n    opts.allowCredentials.forEach(item => { item.id = decode(item.id); });\n  return opts;\n}\nconst register = document.getElementById(\"register-passkey\");\nif (register) register.addEventListener(\"click\", async () => {\n  register.disabled = true;\n  try {\n    const secret = document.getElementById(\"bootstrap-token\");\n    const value = secret.value;\n    secret.value = \"\";\n    const started = await action({ action:\"begin_enrollment\", bootstrap_token:value });\n    const credential = await navigator.credentials.create({\n      publicKey:creationOptions(started.options),\n    });\n    if (!credential) throw Error(\"Cadastro cancelado pelo autenticador\");\n    const response = {\n      id:credential.id, rawId:encode(credential.rawId), type:credential.type,\n      response: {\n        attestationObject:encode(credential.response.attestationObject),\n        clientDataJSON:encode(credential.response.clientDataJSON),\n        transports:credential.response.getTransports?.() ?? [],\n      },\n      clientExtensionResults:credential.getClientExtensionResults?.() ?? {},\n      authenticatorAttachment:credential.authenticatorAttachment ?? null,\n    };\n    const completed = await action({\n      action:\"complete_enrollment\", ceremony_id:started.ceremony_id, response,\n    });\n    setInfo(completed.enrolled ? \"Passkey cadastrada para validação de identidade. Execução administrativa continua desabilitada.\" : \"Cadastro indisponível\");\n  } catch (error) { setInfo(error.message || \"Falha no cadastro\"); }\n  finally { register.disabled = false; }\n});\ndocument.querySelectorAll(\"[data-passkey-plan]\").forEach(button => {\n  button.addEventListener(\"click\", async () => {\n    button.disabled = true;\n    try {\n      const started = await action({\n        action:\"begin_stepup\", plan_id:button.dataset.passkeyPlan,\n      });\n      const credential = await navigator.credentials.get({\n        publicKey:assertionOptions(started.options),\n      });\n      if (!credential) throw Error(\"Confirmação cancelada pelo autenticador\");\n      const response = {\n        id:credential.id, rawId:encode(credential.rawId), type:credential.type,\n        response: {\n          authenticatorData:encode(credential.response.authenticatorData),\n          clientDataJSON:encode(credential.response.clientDataJSON),\n          signature:encode(credential.response.signature),\n          userHandle:encode(credential.response.userHandle),\n        },\n        clientExtensionResults:credential.getClientExtensionResults?.() ?? {},\n      };\n      const completed = await action({\n        action:\"complete_stepup\", ceremony_id:started.ceremony_id, response,\n      });\n      setInfo(completed.verified\n        ? \"Identidade confirmada para esta prévia. Nenhuma operação foi executada.\"\n        : \"Não foi possível confirmar\");\n    } catch (error) { setInfo(error.message || \"Confirmação falhou\"); }\n    finally { button.disabled = false; }\n  });\n});\n"
+from pathlib import Path
+JS_SOURCE = Path(__file__).with_name("passkey_browser.js").read_text(encoding="utf-8")
 
 
 def _json(payload,status=200):
@@ -30,24 +31,61 @@ def _json(payload,status=200):
 
 def page(db,csrf):
     from admin_plans import recent as recent_plans
+    import time
     rows=recent_plans(db,limit=10)
-    now=__import__("time").time()
+    now=time.time()
+    status=security.owner_status(db)
     pieces=[
         '<meta name="nexo-csrf" content="'+html.escape(csrf,quote=True)+'">',
-        '<a class="button" href="/approve">Voltar ao painel</a>',
+        '<a class="button" href="/approve">← Voltar ao painel</a>',
         '<h2>Passkey — confirmação independente</h2>',
-        '<p>O cadastro inicial exige o segredo gerado no terminal da VPS. '
-        'Um login GitHub, sozinho, não permite cadastrar uma passkey.</p>',
-        '<article><label for="bootstrap-token">Segredo inicial de cadastro</label>'
-        '<input id="bootstrap-token" autocomplete="off" type="password" '
-        'style="width:100%;padding:12px;box-sizing:border-box;margin:10px 0">'
-        '<button id="register-passkey" type="button">Cadastrar passkey</button>'
-        '</article>',
-        '<h2>Confirmação para planos administrativos</h2>',
-        '<p class="muted">A confirmação nesta tela NÃO executa reinícios, '
-        'atualizações nem outras ações privilegiadas. '
-        'O broker independente ainda não foi habilitado.</p>',
+        '<p>O NEXO só considera o cadastro concluído após validar a chave '
+        'e gravá-la no servidor. A confirmação do Android, sozinha, não basta.</p>',
+        '<article id="passkey-registration" aria-labelledby="enroll-title">',
+        '<h3 id="enroll-title">Estado da passkey</h3>',
     ]
+    if status["enrolled"]:
+        pieces.append(
+            '<p id="enrollment-state" role="status" '
+            'style="font-weight:700;color:#b1f2cd">'
+            '✓ Passkey cadastrada e confirmada no servidor.</p>'
+            '<p id="enrollment-feedback" tabindex="-1" role="status">'
+            'Não é necessário cadastrar outra. Operações administrativas '
+            'continuam bloqueadas.</p>')
+    else:
+        enabled=status["can_enroll"]
+        pieces.append(
+            '<p id="enrollment-state" role="status" '
+            'style="font-weight:700;color:#eaf0ff">'
+            'Passkey ainda NÃO cadastrada no servidor.</p>')
+        if enabled:
+            pieces.append(
+                '<div id="enrollment-form">'
+                '<p class="muted">Use o segredo inicial gerado na VPS. '
+                'Não é o código do GitHub. Não envie o segredo por mensagens.</p>'
+                '<label for="bootstrap-token">Segredo inicial de cadastro</label>'
+                '<input id="bootstrap-token" autocomplete="off" '
+                'autocapitalize="off" spellcheck="false" '
+                'type="password" style="width:100%;padding:12px;'
+                'box-sizing:border-box;margin:10px 0;font-size:16px">'
+                '<button id="register-passkey" type="button">'
+                'Cadastrar passkey</button></div>'
+                '<p id="enrollment-feedback" role="status" tabindex="-1" '
+                'style="font-weight:650;margin-top:16px">'
+                'Aguardando confirmação do servidor.</p>')
+        else:
+            pieces.append(
+                '<p id="enrollment-feedback" role="alert" tabindex="-1" '
+                'style="font-weight:700;color:#ffc8c8">'
+                'Nenhum cadastro confirmado; novas tentativas indisponíveis. '
+                'É necessária recuperação supervisionada na VPS.</p>')
+    pieces.append('</article>')
+    pieces.extend([
+        '<h2>Confirmação para planos administrativos</h2>',
+        '<p class="muted">Confirmar identidade aqui NÃO reinicia serviços, '
+        'não altera contêineres e não libera privilégios. '
+        'O broker de manutenção continua bloqueado.</p>',
+    ])
     count=0
     for plan_id,task,op,target,description,risk,impact,validation,mhash,created,expires,state,device in rows:
         if expires<=now or state!="preview_only":
@@ -62,8 +100,9 @@ def page(db,csrf):
                       +'">Confirmar identidade (somente prévia)</button></article>')
     if not count:
         pieces.append('<p>Nenhum plano vigente aguardando confirmação.</p>')
-    pieces.append('<p id="passkey-result" role="status" aria-live="polite"></p>')
+    pieces.append('<p id="passkey-result" role="status" tabindex="-1" aria-live="polite"></p>')
     pieces.append('<script src="/approve/passkeys/app.js" defer></script>')
+    pieces.append('<noscript>Ative o JavaScript para cadastrar a passkey.</noscript>')
     return portal._layout("".join(pieces))
 
 
@@ -113,7 +152,9 @@ def attach(mcp):
             session_hash=portal._hash(request.cookies[portal.SESSION_COOKIE])
             action=obj.get("action")
             try:
-                if action=="begin_enrollment" and set(obj)=={
+                if action=="status" and set(obj)=={"action"}:
+                    result=security.owner_status(db)
+                elif action=="begin_enrollment" and set(obj)=={
                         "action","bootstrap_token"}:
                     result=security.begin_enrollment(
                         db,session_hash,obj["bootstrap_token"])
