@@ -1,0 +1,159 @@
+"""Authenticated, bounded MCP -> VPN-agent file jobs.
+
+Owner identity is verified by MCP OAuth. The notebook agent can claim only its
+own device jobs by presenting its device-specific secret over WireGuard.
+"""
+from contextlib import contextmanager, closing
+import hashlib
+import hmac
+import json
+import re
+import time
+import uuid
+
+from device_registry import connection, list_devices, token_hash
+
+ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text"))
+MAX_REQUEST_BYTES=100_000
+MAX_RESULT_BYTES=27_000
+WAIT_SECONDS=25
+HEX=re.compile(r"^[0-9a-f]{64}$")
+
+
+@contextmanager
+def db_open():
+    # SQLite's 'with connection:' does not close the file handle on Windows.
+    with closing(connection()) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS nexo_file_jobs (
+            job_id TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            task TEXT NOT NULL,
+            state TEXT NOT NULL,
+            created INTEGER NOT NULL,
+            result TEXT,
+            completed INTEGER
+        )""")
+        yield db
+
+
+def authenticate(db, device_id, secret):
+    row=db.execute(
+        "SELECT secret_hash, revoked FROM devices WHERE device_id=?",
+        (device_id,)
+    ).fetchone()
+    return bool(row and not row[1] and
+                hmac.compare_digest(row[0],token_hash(secret)))
+
+
+def pick_device(wanted):
+    found=[d for d in list_devices() if d["status"]=="online"]
+    if wanted:
+        if not any(d["id"]==wanted for d in found):
+            raise ValueError("Dispositivo inexistente ou offline")
+        return wanted
+    if len(found)!=1:
+        raise ValueError("Informe device_id de um dispositivo online em list_devices")
+    return found[0]["id"]
+
+
+def queue_and_wait(operation, path, device_id="", **kwargs):
+    if operation not in ALLOWED:
+        return {"error":"Operacao nao permitida"}
+    if not isinstance(path,str) or len(path)>240:
+        return {"error":"Caminho invalido"}
+    if operation in ("write_text","patch_text"):
+        expected=kwargs.get("expected_sha256")
+        if not isinstance(expected,str) or (expected!="NEW" and not HEX.fullmatch(expected)):
+            return {"error":"Forneca expected_sha256 do read_file, ou NEW para criacao"}
+    if operation=="read_text":
+        start=kwargs.get("start_line",1)
+        if not isinstance(start,int) or isinstance(start,bool) or start<1:
+            return {"error":"Linha inicial invalida"}
+    task={"operation":operation,"path":path,**kwargs}
+    try:
+        raw=json.dumps(task,ensure_ascii=False)
+    except (TypeError,ValueError):
+        return {"error":"Solicitacao invalida"}
+    if len(raw.encode("utf-8"))>MAX_REQUEST_BYTES:
+        return {"error":"Solicitacao maior que 100 KB"}
+    try:
+        device=pick_device(device_id)
+    except ValueError as e:
+        return {"error":str(e)}
+    job=str(uuid.uuid4())
+    with db_open() as db:
+        now=int(time.time())
+        db.execute("DELETE FROM nexo_file_jobs WHERE created<?",(now-3600,))
+        pending=db.execute(
+            "SELECT COUNT(*) FROM nexo_file_jobs WHERE device_id=? AND state IN ('queued','claimed')",
+            (device,)
+        ).fetchone()[0]
+        if pending>=4:
+            return {"error":"Fila do dispositivo ocupada"}
+        db.execute(
+            "INSERT INTO nexo_file_jobs(job_id,device_id,task,state,created) VALUES(?,?,?,?,?)",
+            (job,device,raw,"queued",now)
+        )
+    until=time.monotonic()+WAIT_SECONDS
+    while time.monotonic()<until:
+        with db_open() as db:
+            record=db.execute("SELECT state,result FROM nexo_file_jobs WHERE job_id=?",(job,)).fetchone()
+            if record and record[0]=="done":
+                try:
+                    result=json.loads(record[1] or "{}")
+                except (TypeError,ValueError):
+                    result={"error":"Resposta invalida"}
+                db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
+                return result
+        time.sleep(0.4)
+    with db_open() as db:
+        db.execute("UPDATE nexo_file_jobs SET state='expired' WHERE job_id=? AND state!='done'",(job,))
+        row=db.execute("SELECT state,result FROM nexo_file_jobs WHERE job_id=?",(job,)).fetchone()
+        if row and row[0]=="done":
+            result=json.loads(row[1] or "{}")
+            db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
+            return result
+    return {"error":"Agente nao respondeu em 25 segundos"}
+
+
+def claim(device_id,secret):
+    with db_open() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not authenticate(db,device_id,secret):
+            db.execute("ROLLBACK")
+            return None
+        now=int(time.time())
+        db.execute(
+            "UPDATE nexo_file_jobs SET state='expired' WHERE device_id=? AND state='queued' AND created<?",
+            (device_id,now-40)
+        )
+        row=db.execute(
+            "SELECT job_id,task FROM nexo_file_jobs WHERE device_id=? AND state='queued' ORDER BY created,job_id LIMIT 1",
+            (device_id,)
+        ).fetchone()
+        if row is None:
+            db.execute("COMMIT")
+            return {}
+        db.execute("UPDATE nexo_file_jobs SET state='claimed' WHERE job_id=?",(row[0],))
+        db.execute("COMMIT")
+        return {"job_id":row[0],**json.loads(row[1])}
+
+
+def complete(device_id,secret,job_id,result):
+    if not isinstance(result,dict):
+        return False
+    try:
+        raw=json.dumps(result,ensure_ascii=False)
+    except (TypeError,ValueError):
+        return False
+    if len(raw.encode("utf-8"))>MAX_RESULT_BYTES:
+        return False
+    with db_open() as db:
+        if not authenticate(db,device_id,secret):
+            return False
+        cursor=db.execute(
+            "UPDATE nexo_file_jobs SET state='done',result=?,completed=? "
+            "WHERE job_id=? AND device_id=? AND state='claimed'",
+            (raw,int(time.time()),job_id,device_id)
+        )
+        return cursor.rowcount==1
