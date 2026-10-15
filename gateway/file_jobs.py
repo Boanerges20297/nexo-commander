@@ -68,9 +68,9 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         if path!="":
             return {"error":"Maintenance WebAuthn jobs cannot contain file paths"}
         if operation=="broker_prepare":
-            if set(kwargs)!={"plan_id","device_id","requested_operation","target"}:
+            if set(kwargs)!={"plan_id","broker_device_id","requested_operation","target"}:
                 return {"error":"Unexpected maintenance challenge parameters"}
-            for key in ("plan_id","device_id"):
+            for key in ("plan_id","broker_device_id"):
                 try:
                     if str(uuid.UUID(kwargs[key]))!=kwargs[key]:
                         raise ValueError
@@ -141,7 +141,7 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     if operation in BROKER_OPS:
         if platform!="linux" or identity.get("name")!="bta":
             return {"error":"Maintenance owner-proof bridge is VPS-only"}
-        if operation=="broker_prepare" and kwargs["device_id"]!=device:
+        if operation=="broker_prepare" and kwargs["broker_device_id"]!=device:
             return {"error":"Maintenance challenge device mismatch"}
     approval_token=kwargs.pop("approval_token",None)
     task_id=kwargs.pop("task_id",None)
