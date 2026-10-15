@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import stat
 
-from webauthn import verify_authentication_response
 
 ORIGIN = "https://nexo.neuro-diagnosis.tech"
 RP_ID = "nexo.neuro-diagnosis.tech"
@@ -122,6 +121,9 @@ def verify_assertion(*, response, challenge, trusted_path=PINNED_KEY,
         trusted_path, expected_uid=expected_uid)
     if not hmac.compare_digest(decode64(response["id"], maximum=250), cid):
         raise PermissionError("Untrusted authenticator identity")
+    # Import only when verifying inside the isolated broker image. One-time
+    # PUBLIC-key pinning runs on the host's stdlib-only Python without pip.
+    from webauthn import verify_authentication_response
     verified = verify_authentication_response(
         credential=response,
         expected_challenge=challenge,
