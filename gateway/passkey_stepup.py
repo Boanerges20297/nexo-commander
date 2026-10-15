@@ -158,6 +158,26 @@ def _verify_authentication(response,*,challenge,origin,rp_id,public_key,counter)
         require_user_verification=True)
 
 
+
+def owner_status(db):
+    """Owner-session-only state. Never reveal credential IDs or public keys.
+
+    This reports only what the database has actually committed, not whether
+    the Android OS showed a successful credential-creation dialog.
+    """
+    init(db)
+    row=db.execute("""SELECT created FROM nexo_passkey_credentials
+                      WHERE revoked=0 ORDER BY created ASC LIMIT 1""").fetchone()
+    if row is not None:
+        return {"enrolled": True, "created_at": row[0], "can_enroll": False}
+    bootstrap=db.execute("""SELECT used,attempts
+                            FROM nexo_passkey_bootstrap WHERE id=1""").fetchone()
+    return {"enrolled": False, "created_at": None,
+            "can_enroll": bool(bootstrap and not bootstrap[0]
+                               and bootstrap[1]<MAX_BOOTSTRAP_ATTEMPTS)}
+
+
+
 def begin_enrollment(db,session_hash,bootstrap_token,now=None):
     origin,rp_id=rp_config()
     _session(session_hash)
