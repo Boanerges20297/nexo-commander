@@ -298,7 +298,12 @@ def main():
                     conn,_=listener.accept()
                     with conn:
                         reply=canonical(handle(conn,uid,db))
-                        conn.sendall(reply[:10000])
+                        try:
+                            conn.sendall(reply[:10000])
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            # An invalid/aborted local client must never take
+                            # down the independent proof-only broker.
+                            pass
             finally:
                 SOCKET.unlink(missing_ok=True)
 
