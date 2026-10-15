@@ -78,6 +78,22 @@ async def patch_file(path: str, find: str, replace: str, expected_sha256: str,
                                    find=find,replace=replace,expected_sha256=expected_sha256)
 
 @mcp.tool()
+async def search_files(query: str, path: str = "", limit: int = 30,
+                       device_id: str = "") -> dict[str, object]:
+    """Search visible filenames inside Desktop/Projetos on one Windows device.
+
+    Does not read file contents or hidden credentials. Maximum 50 results,
+    capped directory traversal, no symlink/junction following.
+    Requires NEXO agent 0.4.1.
+    """
+    from file_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait,"search_files",path,device_id,
+        query=query,limit=limit
+    )
+
+
+@mcp.tool()
 async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int = 10,
                       device_id: str = "") -> dict[str, object]:
     """Run a short process on an authenticated Windows agent.
