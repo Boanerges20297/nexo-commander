@@ -6,7 +6,7 @@
 - Owner-only workspace: `/var/lib/nexo/workspace`, mode 0700. Systemd `ReadWritePaths` is scoped to this path.
 - OAuth endpoint, WireGuard agent endpoint and ChatGPT NEXO ping remain functional.
 - Live smoke: `write_file("workspace/should-not-create.txt")` without an owner-approved task returns `No unique active owner-approved task`. Workspace remains empty.
-- 22 isolated Python tests passed on VPS, including authorization scope/revocation, token-free active task resolution, queue behavior, Linux workspace read/write/patch and backups.
+- 24 isolated Python tests passed on VPS, including authorization scope/revocation, token-free active task resolution, queue behavior, Linux workspace read/write/patch and backups.
 - Original VPS git checkout in `/opt/nexo-commander` remains untouched and divergent from GitHub.
 - Old Gateway image rebuilt from its original production source and retained as `nexo-gateway:rollback-20261015`.
 - The separate running `neuro-diagnosis-app` container was already restarting before this deployment; it is not part of NEXO changes.
@@ -29,9 +29,9 @@ Type `REVOKE`. Grants also expire automatically.
 - Do not interpret an approved implementation plan as authorization for a destructive operation.
 - Production end-to-end **approved write and revoke** still requires a real task grant issued by the owner; only rejection without owner approval was smoke-tested live.
 - Destructive approvals are modeled as separate, expiring, one-use grants, but no destructive action endpoints were enabled or tested.
-- Linux command execution remains intentionally allowlisted; **full DC Remote parity (Docker and arbitrary host operations) is NOT implemented**. An unrestricted root shell would bypass the proposed independent critical-action gate and must not be presented as compliant.
+- Generic remote process execution is additionally blocked by a conservative Gateway command classifier (no arbitrary shells, interpreters, Docker removals or restarts). **Full DC Remote parity (Docker and arbitrary host operations) is NOT implemented**; it needs a resource-scoped privileged broker and separate destructive confirmations. An unrestricted root shell would bypass the proposed independent critical-action gate and must not be presented as compliant.
 - Installed ChatGPT connector currently advertises 6 tools; Gateway defines additional `search_files` and `run_process`, which may require connector schema refresh/reconnection.
-- The agent reports `linux-0.4.1` for compatibility with the present Gateway; a capability/version bump can follow schema refresh.
+- The active Gateway image includes `gateway/process_policy.py`. The agent reports `linux-0.4.1` for compatibility with the present Gateway; a capability/version bump can follow schema refresh.
 
 ## Rollback
 - Restore original systemd agent by removing only the NEXO release drop-in `/etc/systemd/system/nexo-linux-agent.service.d/10-approval-release.conf`, reloading systemd and restarting `nexo-linux-agent.service`.
