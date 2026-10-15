@@ -14,7 +14,7 @@ import time
 
 EVENTS = frozenset({
     "requested", "approved", "rejected", "cancelled",
-    "agent_claimed", "agent_completed",
+    "agent_claimed", "agent_completed", "admin_plan_prepared",
 })
 ZERO = "0" * 64
 HEXDIGEST = re.compile(r"^[a-f0-9]{64}$")
