@@ -5,7 +5,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MODE = os.environ.get("NEXO_MODE", "")
 if MODE not in ("local-only", "oauth"):
     raise RuntimeError("NEXO_MODE must be explicitly local-only or oauth")
@@ -27,8 +27,9 @@ def ping() -> dict[str, str]:
 
 @mcp.tool()
 def list_devices() -> dict[str, object]:
-    """Lista as maquinas NEXO cadastradas (nenhuma nesta etapa)."""
-    return {"devices": [], "message": "Aguardando instalacao de agentes NEXO"}
+    """Lista apenas identificacao/presenca das maquinas do proprietario."""
+    from device_registry import list_devices as inventory
+    return {"devices": inventory()}
 
 if __name__ == "__main__":
     mcp.run(transport="http", host="0.0.0.0", port=8000,
