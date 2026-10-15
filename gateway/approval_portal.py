@@ -240,7 +240,26 @@ def owner_dashboard(db,csrf):
 
 
 def _same_origin(request):
-    return request.headers.get("origin","") == BASE
+    """Verify same-origin form submission without relying solely on Origin.
+
+    Some browser/privacy configurations omit Origin for form navigation.
+    A present Origin must match exactly. If absent, require same-origin
+    Fetch Metadata or an exact HTTPS Referer origin. CSRF and owner
+    session checks remain mandatory for every state-changing request.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        return hmac.compare_digest(origin, BASE)
+    referer = request.headers.get("referer")
+    if referer:
+        from urllib.parse import urlsplit
+        expected = urlsplit(BASE)
+        actual = urlsplit(referer)
+        return (actual.scheme == expected.scheme and
+                actual.netloc == expected.netloc and
+                not actual.username and not actual.password)
+    return (request.headers.get("sec-fetch-site") == "same-origin" and
+            request.headers.get("sec-fetch-mode") == "navigate")
 
 
 def _parse_form(data):
@@ -343,16 +362,20 @@ def attach(mcp):
     async def action(request):
         if not ENABLED:
             return disabled()
-        if not _same_origin(request) or request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
-            return page("Forbidden",403)
+        if not _same_origin(request):
+            return page(_layout("<p>Origem da solicitação não confirmada. Atualize o painel e tente novamente.</p>"),403)
+        if request.headers.get("content-type","").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+            return page(_layout("<p>Formato de formulário inválido.</p>"),415)
         try:
             fields=_parse_form(await request.body())
         except (UnicodeError,ValueError):
             return page("Bad form",400)
         with closing(_db()) as db:
             session=get_session(db,request)
-            if session is None or not hmac.compare_digest(fields.get("csrf",""),session[0]):
-                return page("Forbidden",403)
+            if session is None:
+                return RedirectResponse("/approve/login",status_code=303,headers=HEADERS)
+            if not hmac.compare_digest(fields.get("csrf",""),session[0]):
+                return page(_layout("<p>Validação da sessão expirou. Atualize a página de autorizações e tente novamente.</p>"),403)
             what=fields.get("action","")
             if what=="logout":
                 db.execute("DELETE FROM nexo_portal_sessions WHERE session_hash=?",
