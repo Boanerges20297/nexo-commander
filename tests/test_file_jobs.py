@@ -95,10 +95,16 @@ class FileJobSafety(unittest.TestCase):
         self.assertIn("error",file_jobs.queue_and_wait(
             "run_process","",self.device,argv="python -V"
         ))
+        from task_approvals import issue
+        with file_jobs.db_open() as db:
+            approval_token = issue(
+                db, owner_verified=True, device_id=self.device,
+                task_id="unit-process", operations=["run_process"])
         results=[]
         t=threading.Thread(target=lambda:results.append(file_jobs.queue_and_wait(
             "run_process","",self.device,
-            argv=["python","-V"],workdir="",timeout_seconds=2
+            argv=["python","-V"],workdir="",timeout_seconds=2,
+            task_id="unit-process",approval_token=approval_token
         )))
         t.start()
         task=None
