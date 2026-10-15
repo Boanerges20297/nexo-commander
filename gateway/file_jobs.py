@@ -97,7 +97,7 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
     if operation in ("write_text","patch_text","run_process"):
         from task_approvals import authorize, active_task
         with db_open() as approval_db:
-            if task_id is None and approval_token is None:
+            if not task_id and not approval_token:
                 task_id = active_task(approval_db, device_id=device, operation=operation)
                 if task_id is None:
                     return {"error":"No unique active owner-approved task"}
