@@ -78,6 +78,15 @@ class CommandRequestTests(unittest.TestCase):
             self.assertEqual(returned["result"]["stdout"],"Linux test")
             self.assertFalse(commands.owner_action(db,action="revoke",request_id=rid))
 
+    def test_owner_portal_action_dispatches_the_one_command(self):
+        req=self.create(["python3","--version"])
+        with file_jobs.db_open() as db:
+            self.assertTrue(portal.apply_action(db,action="approve",request_id=req["request_id"]))
+            self.assertFalse(portal.apply_action(db,action="approve",request_id=req["request_id"]))
+        task=file_jobs.claim(self.id,self.key)
+        self.assertEqual(task["argv"],["python3","--version"])
+        self.assertEqual(file_jobs.claim(self.id,self.key),{})
+
     def test_rejection_does_not_create_job(self):
         req=self.create()
         with file_jobs.db_open() as db:
