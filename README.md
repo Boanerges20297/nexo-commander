@@ -90,3 +90,12 @@ sh scripts/nexo_wg_route.sh --apply
 ```
 
 Remocao apenas da rota NEXO: `sh scripts/nexo_wg_route.sh --remove`. A regra e o filtro sao reconciliados por `nexo-wg-route.timer` (systemd, a cada minuto) para resistir a reinicios do `wg-easy`. A instalacao na VPS deve habilitar o timer explicitamente; confirmar `systemctl is-active nexo-wg-route.timer`. A politica VPN bloqueia qualquer outro peer para o IP interno NEXO, inclusive acessos diretos. Nunca ampliar o source IP para toda a subrede VPN. **Ainda falta validar o acesso a partir do peer WireGuard real e instalar agentes STI/notebook; nao reutilizar a mesma chave de peer em duas maquinas simultaneamente.**
+
+
+## Edicao de projetos pelo notebook — NEXO 0.5.0 / Agent 0.3.0
+
+O agente Windows opera **somente** na pasta real do Windows **Desktop/Projetos**, com suporte a Desktop redirecionado. Ferramentas MCP: `list_files`, `read_file`, `write_file`, `patch_file`. Caminhos devem ser relativos a essa pasta. A API nao executa comandos, nao remove arquivos e nao edita fora do escopo. Alteracoes requerem SHA-256 da leitura previa (ou `NEW` para criar); operacoes sao atomicas com backup automatico.
+
+**Politica de backup/NVMe (obrigatoria):** os backups sao internos ao NEXO em `%LOCALAPPDATA%\\NEXO\\backups`, fora do Desktop/OneDrive. **No maximo 2 versoes por arquivo**, expiram apos **72 horas**, e todos juntos nao podem exceder **20 MiB**. Limpeza ocorre antes e apos gravacoes e a cada hora pelo agente, inclusive sem novas gravacoes. Apenas arquivos com nome no formato criado pelo NEXO sao apagados; arquivos dos projetos e arquivos desconhecidos nunca sao varridos. O historico de backup e temporario, nao substitui controle de versao/Git.
+
+Execute a atualizacao do agente pelo script `notebook/update_agent.ps1` apos sincronizar a main. O script valida separadamente `test_readonly_security.py` e `test_project_files.py` ANTES de reiniciar o agente antigo. Versoes do agente anteriores a 0.3.0 nao podem receber tarefas Desktop/Projetos. No ChatGPT e preciso atualizar a descoberta de ferramentas MCP para usar as novas funcoes.
