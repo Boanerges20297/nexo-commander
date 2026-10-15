@@ -117,7 +117,8 @@ class CommandRequestTests(unittest.TestCase):
         with file_jobs.db_open() as db:
             html=portal.owner_dashboard(db,"testCSRF")
             self.assertIn("&lt;script&gt;",html)
-            self.assertIn('["uname", " -s"]'.replace(' " -s"',' "-s"'),html)
+            self.assertIn("&quot;uname&quot;",html)
+            self.assertIn("&quot;-s&quot;",html)
             self.assertIn("Executar este comando (uma vez)",html)
 
     def test_generic_web_approval_cannot_grant_reusable_process_access(self):
