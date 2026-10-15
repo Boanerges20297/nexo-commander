@@ -1,0 +1,13 @@
+# Explicit opt-in only: attach NEXO to the existing WireGuard Docker network.
+# OAuth public MCP remains on 8000 behind Traefik; NO public host port is added.
+# VPN NAT is configured separately by scripts/nexo_wg_route.sh.
+services:
+  gateway:
+    networks:
+      default: {}
+      nexo_wg:
+        ipv4_address: 172.16.4.20
+networks:
+  nexo_wg:
+    external: true
+    name: wg-easy_default
