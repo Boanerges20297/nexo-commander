@@ -2,7 +2,7 @@ name: nexo-gateway
 services:
   gateway:
     container_name: nexo-gateway
-    image: nexo-gateway:0.2.0
+    image: nexo-gateway:0.3.0
     build:
       context: .
       dockerfile: gateway/Dockerfile
@@ -20,6 +20,7 @@ services:
       - /tmp:size=16m,mode=1777
     volumes:
       - nexo_oauth_state:/home/nexo/.local
+      - nexo_devices_state:/data
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64
@@ -32,3 +33,4 @@ services:
       start_period: 30s
 volumes:
   nexo_oauth_state:
+  nexo_devices_state:
