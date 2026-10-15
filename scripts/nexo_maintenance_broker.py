@@ -3,7 +3,7 @@
 No privileged executor, root shell, restart, or Git mutation is reachable here.
 The independent owner WebAuthn verifier is present; execution is disabled.
 """
-import hashlib, json, os, pwd, secrets, socket, sqlite3, struct, time, uuid
+import hashlib, json, os, pwd, secrets, signal, socket, sqlite3, stat, struct, time, uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -258,8 +258,28 @@ def main():
         info=path.stat()
         if info.st_uid!=0 or info.st_mode&0o022:
             raise RuntimeError("Unsafe runtime directory")
-    if DB.is_symlink() or SOCKET.exists() or SOCKET.is_symlink():
-        raise RuntimeError("Unsafe occupied broker path")
+    if DB.is_symlink():
+        raise RuntimeError("Unsafe broker state database symlink")
+    # /run is volatile but a hard-killed container can leave a stale socket
+    # in the protected bind mount. Refuse unfamiliar objects/live listeners.
+    if SOCKET.exists() or SOCKET.is_symlink():
+        if SOCKET.is_symlink():
+            raise RuntimeError("Unsafe broker socket symlink")
+        current=SOCKET.stat()
+        if (not stat.S_ISSOCK(current.st_mode) or current.st_uid!=0
+                or current.st_gid!=gid or stat.S_IMODE(current.st_mode)!=0o660):
+            raise RuntimeError("Unsafe occupied broker socket")
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.4)
+            try:
+                probe.connect(str(SOCKET))
+            except ConnectionRefusedError:
+                SOCKET.unlink()
+            else:
+                raise RuntimeError("Broker socket already has a live listener")
+    def stop(_signum,_frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,stop)
     with closing(sqlite3.connect(str(DB),isolation_level=None)) as db:
         os.chmod(DB,0o600)
         init(db)
