@@ -92,14 +92,14 @@ def queue_request(*, device_id, task_id, description, operations, valid_minutes=
     with closing(_db()) as db:
         init(db)
         db.execute("BEGIN IMMEDIATE")
-        exists = db.execute("SELECT revoked FROM devices WHERE device_id=?", (device_id,)).fetchone()
+        exists = db.execute("SELECT revoked,platform FROM devices WHERE device_id=?", (device_id,)).fetchone()
         now = int(time.time())
         outstanding = db.execute("""SELECT COUNT(*) FROM nexo_portal_requests
             WHERE device_id=? AND status='pending' AND expires>?""",
             (device_id, now)).fetchone()[0]
-        if not exists or exists[0] or outstanding >= 6:
+        if not exists or exists[0] or str(exists[1]).casefold()!="linux" or outstanding >= 6:
             db.execute("ROLLBACK")
-            return {"error": "Device unavailable or too many pending approvals"}
+            return {"error": "Owner web approval is available only for Linux devices"}
         request_id = str(uuid.uuid4())
         db.execute("""INSERT INTO nexo_portal_requests
             (request_id,device_id,task_id,description,operations,valid_minutes,created,expires)
