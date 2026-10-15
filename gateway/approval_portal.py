@@ -298,8 +298,34 @@ def owner_dashboard(db,csrf):
                         "<p>Máquina: "+_short(device)+"</p>"
                         "<p>Expira em "+str(max(0,(expiry-now)//60))+" min</p>"
                         +_form(req_id,"revoke",csrf,"Revogar","danger")+"</article>")
+    sections.append("<p><a class='button' href='/approve/audit'>Auditoria de comandos</a></p>")
     sections.append(_form("","logout",csrf,"Sair da conta"))
     return _layout("".join(sections))
+
+
+def owner_audit_page(db):
+    from command_audit import recent, verify
+    status=verify(db)
+    pieces=["<p><a class='button' href='/approve'>Voltar ao painel</a></p>",
+            "<h2>Auditoria de comandos</h2>",
+            "<p>Eventos registrados: "+str(status["events"])+"</p>"]
+    if status["ok"]:
+        pieces.append("<p>Integridade da cadeia SHA-256: verificada.</p>")
+    else:
+        pieces.append("<p><strong>ALERTA: histórico inconsistente no evento "
+                      +_short(status["bad_event_id"])+"</strong></p>")
+    pieces.append("<p class='muted'>Registros sem argumentos nem saída. "
+                  "Esta cadeia detecta alterações acidentais, mas não substitui "
+                  "uma cópia externa auditável.</p>")
+    for event in recent(db,limit=30):
+        pieces.append("<article><strong>"+_short(event["event"])+"</strong>"
+                      "<p>Tarefa: "+_short(event["task_id"])+"</p>"
+                      "<p>Máquina: "+_short(event["device_id"])+"</p>"
+                      "<p>Data UTC (Unix): "+_short(event["occurred_at"])+"</p>"
+                      "<p>Requisição: "+_short(event["request_id"])+"</p>"
+                      "<small>SHA-256 do evento: "+_short(event["event_hash"])+"</small>"
+                      "</article>")
+    return _layout("".join(pieces))
 
 
 def _same_origin(request):
@@ -397,6 +423,16 @@ def attach(mcp):
             if session is None:
                 return page(owner_login_page())
             return page(owner_dashboard(db,session[0]))
+
+    @mcp.custom_route("/approve/audit",methods=["GET"])
+    async def audit_view(request):
+        if not ENABLED:
+            return disabled()
+        with closing(_db()) as db:
+            session=get_session(db,request)
+            if session is None:
+                return page(owner_login_page())
+            return page(owner_audit_page(db))
 
     @mcp.custom_route("/approve/signed-out",methods=["GET"])
     async def signed_out(request):
