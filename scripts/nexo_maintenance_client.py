@@ -13,6 +13,12 @@ SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
 MAX_REQUEST=14000
 MAX_RESPONSE=12000
 ALLOWED=frozenset(("broker_prepare","broker_prove"))
+SCOPES=frozenset({
+    ("docker.restart","nexo-gateway"),
+    ("docker.restart","nexo-agent-hub"),
+    ("systemd.restart","nexo-linux-agent.service"),
+    ("git.fetch","nexo-commander"),
+})
 
 
 def _uuid(value):
@@ -33,10 +39,9 @@ def bridge(job):
     if op=="broker_prepare":
         if not all(_uuid(job.get(field)) for field in ("plan_id","device_id")):
             return {"error":"Invalid maintenance plan or device"}
-        from nexo_maintenance_broker import CATALOG
         operation,target=job.get("requested_operation"),job.get("target")
         if not isinstance(operation,str) or not isinstance(target,str) or (
-                operation,target) not in CATALOG:
+                operation,target) not in SCOPES:
             return {"error":"Maintenance scope refused"}
         query={"action":"prepare","plan_id":job["plan_id"],
                "device_id":job["device_id"],
