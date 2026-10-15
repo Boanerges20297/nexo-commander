@@ -64,7 +64,8 @@ class BootstrapTests(unittest.TestCase):
         actual=Path(self.tmp.name)/"other"
         actual.write_text("do not change",encoding="utf-8")
         self.target.symlink_to(actual)
-        with patch.object(bootstrap.os,"geteuid",return_value=0):
+        with patch.object(bootstrap.os,"geteuid",return_value=0), \
+             self.root_owned_test_directory():
             with self.assertRaises(FileExistsError):
                 bootstrap.prepare(self.target)
         self.assertEqual(actual.read_text(encoding="utf-8"),"do not change")
