@@ -1,0 +1,360 @@
+"""Owner-only NEXO approval portal.
+
+The public FastMCP custom routes do NOT inherit MCP authentication: every
+approval route below authenticates its own browser session. No MCP tool can
+approve or authenticate a task.
+"""
+from contextlib import closing
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import secrets
+import time
+import urllib.parse
+import urllib.request
+import uuid
+
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from device_registry import connection
+from task_approvals import MUTATING, issue, revoke_task
+
+BASE = os.environ.get("NEXO_PUBLIC_BASE_URL", "").rstrip("/")
+GITHUB_ID = os.environ.get("NEXO_ALLOWED_GITHUB_ID", "")
+CLIENT_ID = os.environ.get("NEXO_GITHUB_CLIENT_ID", "")
+CALLBACK = BASE + "/approve/oauth/callback"
+LOGIN_COOKIE = "__Host-nexo-oauth-state"
+SESSION_COOKIE = "__Host-nexo-owner-session"
+PENDING_SECONDS = 1200
+SESSION_SECONDS = 21600
+HEADERS = {
+    "Cache-Control": "no-store, private",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+VALID_TASK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
+ENABLED = os.environ.get("NEXO_APPROVAL_WEB_ENABLED", "no").lower() == "yes"
+
+
+def _hash(value):
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+
+def _db():
+    return connection()
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_login (
+        state_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_sessions (
+        session_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_portal_requests (
+        request_id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        description TEXT NOT NULL,
+        operations TEXT NOT NULL,
+        valid_minutes INTEGER NOT NULL,
+        created INTEGER NOT NULL,
+        expires INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+    )""")
+
+
+def queue_request(*, device_id, task_id, description, operations, valid_minutes=15):
+    """Non-privileged request ONLY; does not grant or approve any operation."""
+    if (not isinstance(task_id, str) or not VALID_TASK.fullmatch(task_id)
+        or not isinstance(description, str) or not 1 <= len(description.strip()) <= 300
+        or not isinstance(operations, list) or not operations
+        or any(not isinstance(op, str) for op in operations)
+        or len(set(operations)) != len(operations)
+        or not set(operations) <= MUTATING
+        or type(valid_minutes) is not int or not 1 <= valid_minutes <= 60):
+        return {"error": "Invalid request scope"}
+    try:
+        device_id = str(uuid.UUID(device_id))
+    except (ValueError, TypeError):
+        return {"error": "Invalid device"}
+    with closing(_db()) as db:
+        init(db)
+        db.execute("BEGIN IMMEDIATE")
+        exists = db.execute("SELECT revoked FROM devices WHERE device_id=?", (device_id,)).fetchone()
+        now = int(time.time())
+        outstanding = db.execute("""SELECT COUNT(*) FROM nexo_portal_requests
+            WHERE device_id=? AND status='pending' AND expires>?""",
+            (device_id, now)).fetchone()[0]
+        if not exists or exists[0] or outstanding >= 6:
+            db.execute("ROLLBACK")
+            return {"error": "Device unavailable or too many pending approvals"}
+        request_id = str(uuid.uuid4())
+        db.execute("""INSERT INTO nexo_portal_requests
+            (request_id,device_id,task_id,description,operations,valid_minutes,created,expires)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (request_id,device_id,task_id,description.strip(),
+             ",".join(operations),valid_minutes,now,now+PENDING_SECONDS))
+        db.execute("COMMIT")
+    return {"request_id": request_id, "status": "pending", "owner_url": BASE + "/approve"}
+
+
+def begin_login(db):
+    init(db)
+    now = int(time.time())
+    db.execute("DELETE FROM nexo_portal_login WHERE expires<?", (now,))
+    if db.execute("SELECT COUNT(*) FROM nexo_portal_login").fetchone()[0] >= 200:
+        raise ValueError("Too many login attempts")
+    state = secrets.token_urlsafe(32)
+    db.execute("INSERT INTO nexo_portal_login(state_hash,expires) VALUES (?,?)",
+               (_hash(state),now+300))
+    return state
+
+
+def consume_login(db, state, cookie):
+    if not (isinstance(state, str) and isinstance(cookie, str)
+            and 35 <= len(state) <= 100 and hmac.compare_digest(state,cookie)):
+        return False
+    init(db)
+    cursor = db.execute("""UPDATE nexo_portal_login SET used=1
+        WHERE state_hash=? AND expires>? AND used=0""", (_hash(state),int(time.time())))
+    return cursor.rowcount == 1
+
+
+def begin_session(db):
+    init(db)
+    session = secrets.token_urlsafe(32)
+    csrf = secrets.token_urlsafe(32)
+    db.execute("INSERT INTO nexo_portal_sessions VALUES (?,?,?)",
+               (_hash(session),csrf,int(time.time())+SESSION_SECONDS))
+    return session
+
+
+def get_session(db, request):
+    value = request.cookies.get(SESSION_COOKIE)
+    if not isinstance(value, str) or not 35 <= len(value) <= 100:
+        return None
+    init(db)
+    return db.execute("""SELECT csrf FROM nexo_portal_sessions
+           WHERE session_hash=? AND expires>?""", (_hash(value),int(time.time()))).fetchone()
+
+
+def _github_exchange(code):
+    if not isinstance(code,str) or len(code)>256 or not code:
+        return False
+    secret_path = os.environ.get("NEXO_GITHUB_CLIENT_SECRET_FILE", "/run/secrets/github_oauth")
+    with open(secret_path, encoding="utf-8") as handle:
+        secret = handle.read().strip()
+    data = urllib.parse.urlencode({
+        "client_id":CLIENT_ID,"client_secret":secret,"code":code,
+        "redirect_uri": CALLBACK,
+    }).encode()
+    req = urllib.request.Request("https://github.com/login/oauth/access_token",
+                                 data=data,headers={"Accept":"application/json",
+                                                    "Content-Type":"application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req,timeout=8) as response:
+        auth = json.load(response)
+    token = auth.get("access_token","")
+    if not isinstance(token,str) or not token or len(token)>500:
+        return False
+    req = urllib.request.Request("https://api.github.com/user",headers={
+        "Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
+        "User-Agent":"NEXO-owner-approval/1.0",
+    })
+    with urllib.request.urlopen(req,timeout=8) as response:
+        user=json.load(response)
+    uid=str(user.get("id",""))
+    return bool(GITHUB_ID.isdecimal() and hmac.compare_digest(uid,GITHUB_ID))
+
+
+def page(body,status=200):
+    return HTMLResponse(body,status_code=status,headers=HEADERS)
+
+
+def disabled():
+    return page("Not found",404)
+
+
+def _layout(content):
+    return """<!doctype html><html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXO · Autorizações</title><style>
+:root{color-scheme:dark}body{font:16px system-ui,Arial;background:#0e1423;color:#eaf0ff;max-width:640px;margin:auto;padding:22px}
+article{border:1px solid #3b4962;border-radius:15px;padding:18px;margin:17px 0;background:#162035}
+button,.button{display:inline-block;background:#4876ea;color:white;border:0;padding:13px 17px;border-radius:9px;font-weight:650;cursor:pointer;text-decoration:none;font-size:15px}
+.danger{background:#8a3442}.muted{color:#b6c0d4}.row{display:flex;gap:8px;flex-wrap:wrap}h1{font-size:27px}small{color:#b6c0d4}
+</style></head><body><h1>🔐 Autorizações NEXO</h1>""" + content + "</body></html>"
+
+
+def _short(value):
+    return html.escape(str(value),quote=True)
+
+
+def _form(request_id,action,csrf,title,cls=""):
+    return ('<form method="post" action="/approve/action">'
+            '<input type="hidden" name="csrf" value="'+_short(csrf)+'">'
+            '<input type="hidden" name="request_id" value="'+_short(request_id)+'">'
+            '<input type="hidden" name="action" value="'+_short(action)+'">'
+            '<button class="'+cls+'" type="submit">'+_short(title)+'</button></form>')
+
+
+def owner_dashboard(db,csrf):
+    init(db)
+    now=int(time.time())
+    pending=db.execute("""SELECT r.request_id,r.task_id,r.description,r.operations,
+        r.valid_minutes,d.hostname FROM nexo_portal_requests r
+        JOIN devices d ON d.device_id=r.device_id
+        WHERE r.status='pending' AND r.expires>? ORDER BY r.created DESC LIMIT 20""",(now,)).fetchall()
+    active=db.execute("""SELECT DISTINCT r.request_id,r.task_id,d.hostname,a.expires_at
+        FROM nexo_portal_requests r JOIN devices d ON d.device_id=r.device_id
+        JOIN nexo_approvals a ON a.device_id=r.device_id AND a.task_id=r.task_id
+        WHERE r.status='approved' AND a.revoked=0 AND a.expires_at>? ORDER BY a.expires_at DESC LIMIT 20""",(now,)).fetchall()
+    sections=["<p class='muted'>Você decide. Solicitar não é autorizar.</p>"]
+    sections.append("<h2>Pendentes</h2>")
+    if not pending:sections.append("<p>Nenhuma tarefa aguardando.</p>")
+    for req_id,task,description,operations,minutes,device in pending:
+        sections.append("<article><h3>"+_short(task)+"</h3><p>"+_short(description)+"</p>"
+                        "<p>Máquina: <strong>"+_short(device)+"</strong></p>"
+                        "<p>Permissões: "+_short(operations.replace(",",", "))+"</p>"
+                        "<p>Validade após aprovação: "+str(minutes)+" min</p><div class='row'>"
+                        +_form(req_id,"approve",csrf,"Autorizar")
+                        +_form(req_id,"reject",csrf,"Recusar","danger")+"</div></article>")
+    sections.append("<h2>Autorizações ativas</h2>")
+    if not active:sections.append("<p>Nenhuma autorização ativa.</p>")
+    for req_id,task,device,expiry in active:
+        sections.append("<article><strong>"+_short(task)+"</strong>"
+                        "<p>Máquina: "+_short(device)+"</p>"
+                        "<p>Expira em "+str(max(0,(expiry-now)//60))+" min</p>"
+                        +_form(req_id,"revoke",csrf,"Revogar","danger")+"</article>")
+    sections.append(_form("","logout",csrf,"Sair da conta"))
+    return _layout("".join(sections))
+
+
+def _same_origin(request):
+    return request.headers.get("origin","") == BASE
+
+
+def _parse_form(data):
+    if len(data)>4096:
+        raise ValueError("Form too large")
+    fields=urllib.parse.parse_qs(data.decode("utf-8"),keep_blank_values=False,strict_parsing=True)
+    if any(len(v)!=1 for v in fields.values()):
+        raise ValueError("Repeated form input")
+    return {k:v[0] for k,v in fields.items()}
+
+
+def apply_action(db, *, action, request_id):
+    if action not in ("approve","reject","revoke"):
+        return False
+    try:
+        request_id=str(uuid.UUID(request_id))
+    except (TypeError,ValueError):
+        return False
+    init(db)
+    db.execute("BEGIN IMMEDIATE")
+    row=db.execute("""SELECT device_id,task_id,operations,valid_minutes,status,expires
+       FROM nexo_portal_requests WHERE request_id=?""",(request_id,)).fetchone()
+    if not row:
+        db.execute("ROLLBACK")
+        return False
+    device,task,ops,minutes,status,expires=row
+    if action in ("approve","reject"):
+        if status!="pending" or expires<=int(time.time()):
+            db.execute("ROLLBACK")
+            return False
+        if action=="approve":
+            issue(db,owner_verified=True,device_id=device,task_id=task,
+                  operations=ops.split(","),ttl_seconds=minutes*60)
+        db.execute("UPDATE nexo_portal_requests SET status=? WHERE request_id=?",
+                   ("approved" if action=="approve" else "rejected",request_id))
+    else:
+        if status!="approved":
+            db.execute("ROLLBACK")
+            return False
+        revoke_task(db,device_id=device,task_id=task)
+        db.execute("UPDATE nexo_portal_requests SET status='revoked' WHERE request_id=?",(request_id,))
+    db.execute("COMMIT")
+    return True
+
+
+def attach(mcp):
+    @mcp.custom_route("/approve",methods=["GET"])
+    async def home(request):
+        if not ENABLED:
+            return disabled()
+        with closing(_db()) as db:
+            session=get_session(db,request)
+            if session is None:
+                return RedirectResponse("/approve/login",status_code=302,headers=HEADERS)
+            return page(owner_dashboard(db,session[0]))
+
+    @mcp.custom_route("/approve/login",methods=["GET"])
+    async def login(request):
+        if not ENABLED:
+            return disabled()
+        with closing(_db()) as db:
+            state=begin_login(db)
+        url="https://github.com/login/oauth/authorize?"+urllib.parse.urlencode({
+            "client_id":CLIENT_ID,"redirect_uri":CALLBACK,
+            "scope":"read:user","state":state,
+        })
+        response=RedirectResponse(url,status_code=302,headers=HEADERS)
+        response.set_cookie(LOGIN_COOKIE,state,max_age=300,secure=True,
+                            httponly=True,samesite="lax",path="/")
+        return response
+
+    @mcp.custom_route("/approve/oauth/callback",methods=["GET"])
+    async def callback(request):
+        if not ENABLED:
+            return disabled()
+        state=request.query_params.get("state","")
+        code=request.query_params.get("code","")
+        with closing(_db()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            valid=consume_login(db,state,request.cookies.get(LOGIN_COOKIE,""))
+            db.execute("COMMIT")
+        if not valid:
+            return page(_layout("<p>Login expirado. Abra a página de autorização novamente.</p>"),403)
+        try:
+            import asyncio
+            verified=await asyncio.to_thread(_github_exchange,code)
+        except Exception:
+            verified=False
+        if not verified:
+            return page(_layout("<p>Identidade não autorizada.</p>"),403)
+        with closing(_db()) as db:
+            session=begin_session(db)
+        response=RedirectResponse("/approve",status_code=303,headers=HEADERS)
+        response.delete_cookie(LOGIN_COOKIE,path="/")
+        response.set_cookie(SESSION_COOKIE,session,max_age=SESSION_SECONDS,
+                            secure=True,httponly=True,samesite="lax",path="/")
+        return response
+
+    @mcp.custom_route("/approve/action",methods=["POST"])
+    async def action(request):
+        if not ENABLED:
+            return disabled()
+        if not _same_origin(request) or request.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+            return page("Forbidden",403)
+        try:
+            fields=_parse_form(await request.body())
+        except (UnicodeError,ValueError):
+            return page("Bad form",400)
+        with closing(_db()) as db:
+            session=get_session(db,request)
+            if session is None or not hmac.compare_digest(fields.get("csrf",""),session[0]):
+                return page("Forbidden",403)
+            what=fields.get("action","")
+            if what=="logout":
+                db.execute("DELETE FROM nexo_portal_sessions WHERE session_hash=?",
+                           (_hash(request.cookies[SESSION_COOKIE]),))
+                response=RedirectResponse("/approve/login",status_code=303,headers=HEADERS)
+                response.delete_cookie(SESSION_COOKIE,path="/")
+                return response
+            if not apply_action(db,action=what,request_id=fields.get("request_id","")):
+                return page("Request expired or unavailable",409)
+        return RedirectResponse("/approve",status_code=303,headers=HEADERS)
