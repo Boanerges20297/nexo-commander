@@ -1,0 +1,51 @@
+# Separate, proof-only NEXO root broker.
+# Never include in the existing Gateway compose stack.
+# Owner must first pin the credential and prepare protected directories.
+# Requires --env-file /etc/nexo/nexo-maintenance.env
+name: nexo-maintenance-proof
+services:
+  broker:
+    container_name: nexo-maintenance-broker
+    image: nexo-maintenance-proof:0.1.0
+    build:
+      context: .
+      dockerfile: broker/Dockerfile
+    user: "0:${NEXO_AGENT_GID:?Run NEXO maintenance host setup first}"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NEXO_AGENT_UID: "${NEXO_AGENT_UID:?Host NEXO agent UID required}"
+      NEXO_AGENT_GID: "${NEXO_AGENT_GID:?Host NEXO agent GID required}"
+    volumes:
+      - type: bind
+        source: /etc/nexo/owner-passkey.json
+        target: /etc/nexo/owner-passkey.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/nexo-maintenance
+        target: /run/nexo-maintenance
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/nexo-maintenance
+        target: /var/lib/nexo-maintenance
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    labels:
+      traefik.enable: "false"
+    mem_limit: 192m
+    pids_limit: 16
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","python","-c","import os,stat; p='/run/nexo-maintenance/maintenance.sock'; assert stat.S_ISSOCK(os.stat(p).st_mode)"]
+      interval: 20s
+      timeout: 4s
+      retries: 3
+      start_period: 15s
