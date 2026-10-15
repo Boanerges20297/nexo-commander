@@ -99,18 +99,30 @@ def ensure_service_user():
 
 
 def probe_observer():
-    code=("import sys;from pathlib import Path;"
+    code=("import sys,json;from pathlib import Path;"
           "sys.path.insert(0,'/opt/nexo-releases/rootless-20261015/scripts');"
           "from nexo_linux_diagnostics import run_diagnostic;"
           "r=run_diagnostic(['docker','ps','--filter','name=nexo',"
           "'--format','{{.Names}} {{.Status}}'],"
           "Path('/opt/nexo-commander'),8);"
-          "print(r['stdout']);"
-          "sys.exit(0 if r.get('exit_code')==0 else 4)")
+          "print(json.dumps(r,ensure_ascii=True));"
+          "sys.exit(0 if r.get('exit_code')==0 and not r.get('error') else 4)")
     out=run("/usr/sbin/runuser","-u",IDENTITY,"--",
-            "/usr/bin/python3","-c",code)
-    if "nexo" not in out.stdout:
-        raise RuntimeError("Observer returned no NEXO containers")
+            "/usr/bin/python3","-c",code,check=False)
+    if out.returncode:
+        # Never lose observer diagnostic details behind CalledProcessError.
+        raise RuntimeError(
+            "Observer probe failed (code="+str(out.returncode)+"). "
+            "stdout="+repr(out.stdout[-1200:])+" stderr="+repr(out.stderr[-1200:]))
+    import json
+    try:
+        result=json.loads(out.stdout.strip())
+    except (ValueError,TypeError) as exc:
+        raise RuntimeError("Observer sent malformed diagnostic reply") from exc
+    if not isinstance(result,dict) or result.get("exit_code")!=0 or (
+            "nexo" not in result.get("stdout","")):
+        raise RuntimeError("Observer query incomplete: "+
+                           repr({k:result.get(k) for k in ("exit_code","error","stderr")}))
     print("Observer probe OK (read-only Docker listing)",flush=True)
 
 
@@ -177,13 +189,21 @@ def apply():
     if ROOTLESS_DROPIN.exists() or OBSERVER_UNIT.exists():
         raise RuntimeError("Rootless units already exist; inspect before applying")
     no_links(VARLIB)
-    if BACKUP.exists():
-        raise RuntimeError("Pre-migration backup already exists, refusing overwrite")
+    backup_path=BACKUP
+    if BACKUP.exists() or BACKUP.is_symlink():
+        if (BACKUP.is_symlink() or not BACKUP.is_dir()
+                or BACKUP.stat().st_uid!=0 or (BACKUP.stat().st_mode & 0o077)):
+            raise RuntimeError("Existing backup is not protected as root-only")
+        # A failed attempt left an immutable original backup. Keep it and
+        # capture the current state separately rather than overwriting it.
+        backup_path=Path(str(BACKUP)+"-retry")
+        if backup_path.exists() or backup_path.is_symlink():
+            raise RuntimeError("Retry backup already exists. Inspect before another attempt.")
     service=ensure_service_user()
-    print("Backing up owner-only NEXO state (including old workspace)",flush=True)
-    shutil.copytree(VARLIB,BACKUP,copy_function=shutil.copy2,
+    print("Backing up owner-only NEXO state at "+str(backup_path),flush=True)
+    shutil.copytree(VARLIB,backup_path,copy_function=shutil.copy2,
                     symlinks=False)
-    os.chmod(BACKUP,0o700)
+    os.chmod(backup_path,0o700)
     # Start only the read-only broker first, with the original agent untouched.
     install_file(RELEASE/"systemd/nexo-readonly-observer.service",OBSERVER_UNIT)
     try:
