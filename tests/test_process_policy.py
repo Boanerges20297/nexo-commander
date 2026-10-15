@@ -24,6 +24,36 @@ class CommandPolicyTests(unittest.TestCase):
                       "--no-pager","--output=cat"]):
             self.assertFalse(approved(args,platform="linux"))
 
+    def test_django_module_test_is_windows_only_and_narrow(self):
+        from process_policy import approved_windows_django_test
+        argv=["python","manage.py","test","tests.test_launch_promotion",
+              "--settings=config.settings.test","--noinput"]
+        self.assertTrue(approved_windows_django_test(
+            argv,"somos-o-enigma-web","Windows"))
+        self.assertFalse(approved_windows_django_test(
+            argv,"somos-o-enigma-web","linux"))
+        self.assertFalse(approved_windows_django_test(
+            argv,"somos-enigma","Windows"))
+        self.assertFalse(approved(argv,platform="windows"))
+
+    def test_django_project_test_rejects_unscoped_python(self):
+        from process_policy import approved_windows_django_test
+        allowed=["python","manage.py","test","tests.test_launch_promotion",
+                 "--settings=config.settings.test","--noinput"]
+        invalid=[
+            ["python","manage.py","test"],
+            ["python","manage.py","test","--settings=config.settings.production"],
+            ["python","-c","import os"],
+            [*allowed[:3],"tests",*allowed[4:]],
+            [*allowed[:3],"apps.billing",*allowed[4:]],
+            [*allowed[:3],"tests.test_fake; rm -rf /",*allowed[4:]],
+            [*allowed[:3],"tests.test_launch_promotion",
+             "--settings=config.settings.production","--noinput"],
+        ]
+        for argv in invalid:
+            self.assertFalse(approved_windows_django_test(
+                argv,"somos-o-enigma-web","Windows"),argv)
+
     def test_no_shell_or_unclassified_mutation(self):
         for args in (["sh", "-c", "echo hello"],
                      ["python3", "-c", "print(1)"],
