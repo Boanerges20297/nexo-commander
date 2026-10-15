@@ -110,6 +110,12 @@ class BridgeTests(unittest.TestCase):
             self.assertTrue(valid["verified"])
             self.assertEqual(valid["source"],"root-broker")
             self.assertFalse(valid["executable"])
+            with closing(device_registry.connection()) as db:
+                receipt=db.execute("""SELECT verified_at FROM nexo_broker_web_ceremonies
+                    WHERE challenge_id=? AND plan_id=?""",
+                    (started["challenge_id"],self.plan)).fetchone()
+                self.assertIsInstance(receipt[0],int)
+                self.assertGreater(receipt[0],0)
             self.assertEqual(queue.call_args.args[:3],("broker_prove","",self.client_id))
             self.assertIn("error",asyncio.run(bridge.complete(
                 self.session,started["challenge_id"],payload)))

@@ -27,8 +27,15 @@ def init(db):
         plan_id TEXT NOT NULL,
         session_hash TEXT NOT NULL,
         expires INTEGER NOT NULL,
-        consumed INTEGER NOT NULL DEFAULT 0
+        consumed INTEGER NOT NULL DEFAULT 0,
+        verified_at INTEGER
     )""")
+    # Existing installations keep their challenges; no credentials are changed.
+    columns={row[1] for row in db.execute(
+        "PRAGMA table_info(nexo_broker_web_ceremonies)")}
+    if "verified_at" not in columns:
+        db.execute("ALTER TABLE nexo_broker_web_ceremonies "
+                   "ADD COLUMN verified_at INTEGER")
 
 
 def _uuid(value):
@@ -125,6 +132,17 @@ async def complete(session_hash,challenge_id,response):
             or broker.get("challenge_id")!=challenge_id
             or broker.get("executable") is not False):
         return {"error":"Independent broker did not confirm a non-executable proof"}
+    # UX receipt only. This database is NOT a source of privileged authority;
+    # the root broker independently owns the signed proof and its counter.
+    with closing(connection()) as db:
+        init(db)
+        saved=db.execute("""UPDATE nexo_broker_web_ceremonies
+            SET verified_at=? WHERE challenge_id=? AND session_hash=?
+            AND consumed=1 AND verified_at IS NULL""",
+            (int(time.time()),challenge_id,session_hash)).rowcount
+        if saved!=1:
+            return {"error":"Broker verified the signature but UI receipt "
+                    "could not be saved","executable":False}
     return {"verified":True,"source":"root-broker",
             "state":"signature_verified_preview_only",
             "executable":False}

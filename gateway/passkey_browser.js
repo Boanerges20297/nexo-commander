@@ -31,6 +31,17 @@ function explain(error) {
     return "Sessão do GitHub no NEXO expirou. Entre novamente pelo painel.";
   if (value.includes("Too many active ceremonies"))
     return "Há muitos cadastros pendentes. Aguarde alguns minutos e atualize a página.";
+  if (value.includes("Plan already challenged"))
+    return "Este teste já recebeu um desafio de segurança e não pode ser repetido. Solicite uma nova tarefa; sua passkey continua válida.";
+  if (value.includes("Expired or unavailable VPS maintenance plan") ||
+      value.includes("Plan changed or expired"))
+    return "Este teste expirou. Solicite uma nova tarefa de validação.";
+  if (value.includes("Owner proof expired or already submitted"))
+    return "O desafio expirou ou já foi utilizado. Solicite uma nova tarefa para tentar novamente.";
+  if (value.includes("Independent broker WebAuthn verification refused"))
+    return "O broker não validou a assinatura. Nenhuma operação foi executada; solicite uma nova tarefa.";
+  if (value.includes("Broker unavailable") || value.includes("Broker verification unavailable"))
+    return "Não foi possível falar com o broker. Nada foi executado. Tente mais tarde com uma nova tarefa.";
   if (error?.name === "NotAllowedError")
     return "Confirmação cancelada ou expirada no Android. Nenhuma passkey foi cadastrada.";
   if (error?.name === "SecurityError")
@@ -164,13 +175,18 @@ if (register) register.addEventListener("click", async () => {
     register.textContent = old;
   }
 });
+function feedbackFor(button) {
+  return button.closest("article")?.querySelector("[data-plan-feedback]") || confirmation;
+}
 document.querySelectorAll("[data-passkey-plan]").forEach(button => {
   button.addEventListener("click", async () => {
+    const confirmation = feedbackFor(button);
     if (!navigator.credentials?.get) {
       report(confirmation, "O navegador não suporta autenticação WebAuthn.", "error");
       return;
     }
     button.disabled = true;
+    let verified = false;
     const old = button.textContent;
     button.textContent = "Aguardando biometria...";
     try {
@@ -198,13 +214,17 @@ document.querySelectorAll("[data-passkey-plan]").forEach(button => {
       });
       if (!completed.verified) throw new Error("A confirmação não foi validada.");
       report(confirmation, "✓ Identidade confirmada por passkey. Este é apenas um teste: nenhuma operação administrativa foi executada.", "success");
+      verified = true;
+      button.textContent = "Identidade validada ✓";
       confirmation?.focus();
     } catch (error) {
       report(confirmation, explain(error), "error");
       confirmation?.focus();
     } finally {
-      button.disabled = false;
-      button.textContent = old;
+      if (!verified) {
+        button.disabled = false;
+        button.textContent = old;
+      }
     }
   });
 });
@@ -214,11 +234,13 @@ document.querySelectorAll("[data-passkey-plan]").forEach(button => {
    broker bridge in the Gateway configuration. */
 document.querySelectorAll("[data-broker-plan]").forEach(button => {
   button.addEventListener("click", async () => {
+    const confirmation = feedbackFor(button);
     if (!navigator.credentials?.get || !window.PublicKeyCredential) {
       report(confirmation, "Este navegador não permite testar a passkey.", "error");
       return;
     }
     const old = button.textContent;
+    let verified = false;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     button.textContent = "Solicitando desafio ao broker...";
@@ -259,16 +281,20 @@ document.querySelectorAll("[data-broker-plan]").forEach(button => {
           finished.executable !== false)
         throw new Error("O broker não confirmou a assinatura.");
       report(confirmation,
-        "✓ Assinatura validada INDEPENDENTEMENTE pelo broker da VPS. " +
-        "A operação continua bloqueada e NADA foi executado.", "success");
+        "✓ Assinatura confirmada pelo broker. Teste concluído. " +
+        "Nenhum serviço foi reiniciado e nenhuma operação executada.", "success");
+      verified = true;
+      button.textContent = "Assinatura confirmada ✓";
       confirmation?.focus();
     } catch (error) {
       report(confirmation, explain(error), "error");
       confirmation?.focus();
     } finally {
-      button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = old;
+      if (!verified) {
+        button.disabled = false;
+        button.textContent = old;
+      }
     }
   });
 });

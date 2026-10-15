@@ -82,30 +82,54 @@ def page(db,csrf):
                 'É necessária recuperação supervisionada na VPS.</p>')
     pieces.append('</article>')
     pieces.extend([
-        '<h2>Confirmação para planos administrativos</h2>',
-        '<p class="muted">Confirmar identidade aqui NÃO reinicia serviços, '
-        'não altera contêineres e não libera privilégios. '
-        'O broker de manutenção continua bloqueado.</p>',
+        '<h2>Teste de assinatura no celular</h2>',
+        '<p class="muted">Uma confirmação biométrica por tarefa. '
+        'O broker verifica a assinatura e NÃO reinicia nenhum serviço '
+        'nem concede acesso administrativo.</p>',
     ])
-    count=0
-    for plan_id,task,op,target,description,risk,impact,validation,mhash,created,expires,state,device in rows:
-        if expires<=now or state!="preview_only":
-            continue
-        count+=1
+    if broker_bridge.ENABLED:
+        broker_bridge.init(db)
+        confirmed={r[0] for r in db.execute(
+            "SELECT DISTINCT plan_id FROM nexo_broker_web_ceremonies "
+            "WHERE verified_at IS NOT NULL")}
+    else:
+        confirmed=set()
+    active=[r for r in rows if r[10]>now and r[11]=="preview_only"]
+    for index,row in enumerate(active):
+        plan_id,task,op,target,description,risk,impact,validation,mhash,created,expires,state,device=row
+        if index==1:
+            pieces.append('<details style="margin-top:14px">'
+                          '<summary>Outros testes ativos ('+str(len(active)-1)+')</summary>')
+        done=plan_id in confirmed
         pieces.append('<article><strong>'+html.escape(task)+'</strong>'
                       '<p>Máquina: '+html.escape(device)+'</p>'
-                      '<p>Operação: '+html.escape(op)+'</p>'
-                      '<p>Recurso: '+html.escape(target)+'</p>'
-                      '<p>Impacto: '+html.escape(impact)+'</p>'
-                      '<button type="button" data-passkey-plan="'+html.escape(plan_id,quote=True)
-                      +'">Confirmar identidade (somente prévia)</button>'
-                      +(('<button type="button" data-broker-plan="'+html.escape(plan_id,quote=True)
-                         +'">Verificar assinatura no broker (teste sem execução)</button>')
-                         if broker_bridge.ENABLED else '')
-                      +'</article>')
-    if not count:
-        pieces.append('<p>Nenhum plano vigente aguardando confirmação.</p>')
-    pieces.append('<p id="passkey-result" role="status" tabindex="-1" aria-live="polite"></p>')
+                      '<p>Operação de referência: <code>'+html.escape(op)
+                      +' → '+html.escape(target)+'</code></p>'
+                      '<p class="muted">Somente validação de identidade. '
+                      'Nenhuma operação será executada.</p>')
+        if done:
+            pieces.append('<p data-plan-feedback role="status" tabindex="-1" '
+                          'aria-live="polite" style="color:#b1f2cd;font-weight:700">'
+                          '✓ Assinatura confirmada pelo broker. '
+                          'Teste concluído; nenhuma operação executada.</p>')
+        else:
+            attr='data-broker-plan' if broker_bridge.ENABLED else 'data-passkey-plan'
+            label='Validar biometria no broker (teste)' if broker_bridge.ENABLED else 'Confirmar identidade (somente prévia)'
+            pieces.append('<button type="button" '+attr+'="'
+                          +html.escape(plan_id,quote=True)+'">'
+                          +label+'</button>'
+                          '<p data-plan-feedback role="status" tabindex="-1" '
+                          'aria-live="polite" style="font-weight:650;margin-top:12px">'
+                          'Aguardando validação. Nenhuma operação foi executada.'
+                          '</p>')
+        pieces.append('</article>')
+    if len(active)>1:
+        pieces.append('</details>')
+    if not active:
+        pieces.append('<p>Nenhum teste ativo. Solicite uma nova tarefa de '
+                      'validação para testar a biometria.</p>')
+    pieces.append('<p id="passkey-result" role="status" tabindex="-1" '
+                  'aria-live="polite" hidden></p>')
     pieces.append('<script src="/approve/passkeys/app.js" defer></script>')
     pieces.append('<noscript>Ative o JavaScript para cadastrar a passkey.</noscript>')
     return portal._layout("".join(pieces))

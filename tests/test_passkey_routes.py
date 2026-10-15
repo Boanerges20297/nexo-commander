@@ -88,6 +88,61 @@ class PasskeyRouteTests(unittest.TestCase):
         self.assertIn("script-src 'self'",result.headers["content-security-policy"])
         self.assertNotIn("unsafe-eval",result.headers["content-security-policy"])
 
+    def test_broker_proof_is_one_button_with_local_receipt_and_persistent_success(self):
+        import time
+        import uuid
+        from command_audit import digest
+        from passkey_stepup import init as init_passkey
+        original_bridge=web.broker_bridge.ENABLED
+        web.broker_bridge.ENABLED=True
+        try:
+            with portal._db() as db:
+                from admin_plans import init as init_plans
+                init_plans(db)
+                init_passkey(db)
+                web.broker_bridge.init(db)
+                db.execute("""INSERT INTO devices
+                    (device_id,hostname,platform,secret_hash,enrolled_at,last_seen,
+                     agent_version) VALUES (?,?,?,?,?,?,?)""",
+                    (web.broker_bridge.OWNER_VPS_ID,"bta","linux","c"*64,
+                     int(time.time()),int(time.time()),"linux-0.4.1"))
+                now=int(time.time())
+                ids=[str(uuid.uuid4()),str(uuid.uuid4())]
+                for index,pid in enumerate(ids):
+                    db.execute("""INSERT INTO nexo_admin_plans
+                        (plan_id,device_id,task_id,operation,target,description,
+                         risk,impact,validation,manifest_sha256,created,expires)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (pid,web.broker_bridge.OWNER_VPS_ID,"proof-"+str(index),
+                         "docker.restart","nexo-gateway","preview",
+                         "high","would restart","check", "f"*64,
+                         now+index,now+300))
+                db.execute("""INSERT INTO nexo_broker_web_ceremonies
+                    (challenge_id,plan_id,session_hash,expires,consumed,verified_at)
+                    VALUES (?,?,?,?,1,?)""",
+                    (str(uuid.uuid4()),ids[0],"a"*64,now+90,now))
+            view=asyncio.run(self.view(req(
+                "GET","/approve/passkeys",cookie=self.cookie)))
+            page=view.body.decode()
+            self.assertIn("Teste de assinatura no celular",page)
+            self.assertIn("Outros testes ativos (1)",page)
+            self.assertEqual(page.count("Validar biometria no broker (teste)"),1)
+            self.assertEqual(page.count('data-plan-feedback'),2)
+            self.assertNotIn('data-passkey-plan=',page)
+            self.assertIn("Assinatura confirmada pelo broker",page)
+            self.assertIn("Nenhuma operação será executada",page)
+            self.assertLess(page.index('data-broker-plan='),page.index('data-plan-feedback'))
+        finally:
+            web.broker_bridge.ENABLED=original_bridge
+
+    def test_browser_handles_used_challenge_and_shows_feedback_in_card(self):
+        js=web.JS_SOURCE
+        self.assertIn("Plan already challenged",js)
+        self.assertIn("Solicite uma nova tarefa",js)
+        self.assertIn('button.closest("article")',js)
+        self.assertIn("Assinatura confirmada ✓",js)
+        self.assertIn("if (!verified)",js)
+
     def test_cross_origin_csrf_and_expired_session_denied(self):
         payload={"action":"begin_enrollment","bootstrap_token":"dummy"}
         self.assertEqual(self.run_api(payload,origin="https://evil.example").status_code,403)
