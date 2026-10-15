@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 MODE = os.environ.get("NEXO_MODE", "")
 if MODE not in ("local-only", "oauth"):
     raise RuntimeError("NEXO_MODE must be explicitly local-only or oauth")
@@ -34,23 +34,48 @@ def list_devices() -> dict[str, object]:
 
 @mcp.tool()
 async def list_files(path: str = "", device_id: str = "") -> dict[str, object]:
-    """Lista pastas/arquivos SOMENTE no diretorio autorizado NEXO/source do notebook.
+    """Lista pastas/arquivos SOMENTE em Desktop/Projetos do notebook.
     
-    Use caminhos relativos, como '' ou 'notebook'. Nao acessa outros discos nem
+    Use caminhos relativos, como '' ou 'meu-projeto/src'. Nao acessa outros discos nem
     arquivos ocultos/credenciais. device_id e opcional se houver so um online.
     """
-    from readonly_jobs import queue_and_wait
+    from file_jobs import queue_and_wait
     return await asyncio.to_thread(queue_and_wait,"list_dir",path,device_id)
 
 @mcp.tool()
-async def read_file(path: str, device_id: str = "") -> dict[str, object]:
-    """Le arquivo UTF-8 pequeno e permitido em NEXO/source, somente leitura.
+async def read_file(path: str, device_id: str = "", start_line: int = 1) -> dict[str, object]:
+    """Le trecho UTF-8 de arquivo em Desktop/Projetos e retorna SHA-256.
     
-    Caminho relativo obtido em list_files. Maximo 16KB, sem chaves/segredos.
+    Caminho relativo obtido em list_files. Ate 14KB por trecho. start_line inicia em 1.
     Nunca escreve, edita, remove ou executa comandos.
     """
     from readonly_jobs import queue_and_wait
-    return await asyncio.to_thread(queue_and_wait,"read_text",path,device_id)
+    return await asyncio.to_thread(queue_and_wait,"read_text",path,device_id,start_line=start_line)
+
+@mcp.tool()
+async def write_file(path: str, content: str, expected_sha256: str,
+                     device_id: str = "") -> dict[str, object]:
+    """Cria ou substitui arquivo UTF-8 SOMENTE em Desktop/Projetos (ate 64 KB).
+
+    Para criar, use expected_sha256='NEW'. Para substituir, informe o hash
+    sha256 obtido via read_file. Backup automatico e gravacao atomica.
+    Nao apaga, move ou executa arquivos. Nao inclui diretorios externos.
+    """
+    from file_jobs import queue_and_wait
+    return await asyncio.to_thread(queue_and_wait,"write_text",path,device_id,
+                                   content=content,expected_sha256=expected_sha256)
+
+@mcp.tool()
+async def patch_file(path: str, find: str, replace: str, expected_sha256: str,
+                     device_id: str = "") -> dict[str, object]:
+    """Substitui trecho exato uma unica vez em Desktop/Projetos, com backup.
+
+    Confere SHA-256 antes de gravar. Use para arquivos ate 1 MB; nao executa
+    comandos nem altera outros arquivos. Para edicao, chame read_file primeiro.
+    """
+    from file_jobs import queue_and_wait
+    return await asyncio.to_thread(queue_and_wait,"patch_text",path,device_id,
+                                   find=find,replace=replace,expected_sha256=expected_sha256)
 
 if __name__ == "__main__":
     mcp.run(transport="http", host="0.0.0.0", port=8000,
