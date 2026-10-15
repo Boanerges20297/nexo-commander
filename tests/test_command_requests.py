@@ -87,6 +87,32 @@ class CommandRequestTests(unittest.TestCase):
         self.assertEqual(task["argv"],["python3","--version"])
         self.assertEqual(file_jobs.claim(self.id,self.key),{})
 
+    def test_platform_validation_and_default_host_workdir(self):
+        from unittest.mock import patch
+        inventory=[{"id":self.id,"platform":"Windows","status":"online",
+                    "agent_version":"0.4.1"}]
+        with patch.object(commands,"list_devices",return_value=inventory):
+            self.assertIn("error",self.create(
+                ["systemctl","is-active","nexo-linux-agent.service"]))
+        result=commands.request_command(device_id=self.id,task_id="bad-host-cwd",
+             description="scope",argv=["systemctl","is-active","nexo-linux-agent.service"],
+             workdir="workspace")
+        self.assertIn("error",result)
+
+    def test_owner_rechecks_device_platform_at_approval(self):
+        req=commands.request_command(device_id=self.id,task_id="platform-change",
+             description="show service",argv=[
+                "systemctl","is-active","nexo-linux-agent.service"])
+        self.assertEqual(req["status"],"pending")
+        with file_jobs.db_open() as db:
+            db.execute("UPDATE devices SET platform='Windows' WHERE device_id=?",
+                       (self.id,))
+            self.assertFalse(commands.owner_action(
+                db,action="approve",request_id=req["request_id"]))
+            self.assertEqual(commands.result(db,req["request_id"])["status"],
+                             "pending owner approval")
+        self.assertEqual(file_jobs.claim(self.id,self.key),{})
+
     def test_rejection_does_not_create_job(self):
         req=self.create()
         with file_jobs.db_open() as db:
