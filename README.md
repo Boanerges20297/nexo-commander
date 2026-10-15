@@ -62,4 +62,4 @@ sh scripts/nexo_wg_route.sh --check
 sh scripts/nexo_wg_route.sh --apply
 ```
 
-Remocao apenas da rota NEXO: `sh scripts/nexo_wg_route.sh --remove`. Essa regra iptables nao e persistente a um restart do container `wg-easy` ate implementarmos reconciliacao; preservar esse limite na verificacao operacional. Nunca ampliar o source IP para a subrede VPN inteira.
+Remocao apenas da rota NEXO: `sh scripts/nexo_wg_route.sh --remove`. A regra e o filtro sao reconciliados por `nexo-wg-route.timer` (systemd, a cada minuto) para resistir a reinicios do `wg-easy`. A instalacao na VPS deve habilitar o timer explicitamente; confirmar `systemctl is-active nexo-wg-route.timer`. A politica VPN bloqueia qualquer outro peer para o IP interno NEXO, inclusive acessos diretos. Nunca ampliar o source IP para toda a subrede VPN. **Ainda falta validar o acesso a partir do peer WireGuard real e instalar agentes STI/notebook; nao reutilizar a mesma chave de peer em duas maquinas simultaneamente.**
