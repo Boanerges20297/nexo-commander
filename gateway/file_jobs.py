@@ -235,19 +235,33 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
                     result=json.loads(record[1] or "{}")
                 except (TypeError,ValueError):
                     result={"error":"Resposta invalida"}
-                db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
+                if operation not in READONLY_OPS:
+                    db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
                 return result
         time.sleep(0.4)
     with db_open() as db:
-        db.execute("UPDATE nexo_file_jobs SET state='expired' WHERE job_id=? AND state!='done'",(job,))
-        row=db.execute("SELECT state,result FROM nexo_file_jobs WHERE job_id=?",(job,)).fetchone()
+        if operation in READONLY_OPS:
+            # A claimed read-only job may still finish after the HTTP wait.
+            # Never pretend the command failed, nor discard its later receipt.
+            db.execute("UPDATE nexo_file_jobs SET state='expired' "
+                       "WHERE job_id=? AND state='queued'",(job,))
+        else:
+            db.execute("UPDATE nexo_file_jobs SET state='expired' "
+                       "WHERE job_id=? AND state!='done'",(job,))
+        row=db.execute("SELECT state,result FROM nexo_file_jobs WHERE job_id=?",
+                       (job,)).fetchone()
         if row and row[0]=="done":
             result=json.loads(row[1] or "{}")
-            db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
+            if operation not in READONLY_OPS:
+                db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
             return result
     if operation in READONLY_OPS:
-        return {"error":"Agente nao confirmou a tarefa antes do prazo seguro; "
-                        "nenhuma conclusão foi confirmada pelo Gateway"}
+        if row and row[0]=="claimed":
+            return {"state":"pending_confirmation","job_id":job,
+                    "executed":None,"modified":None,
+                    "note":"Agent claimed the operation; final outcome unknown"}
+        return {"error":"Read-only job expired before agent claim",
+                "job_id":job,"executed":False}
     return {"error":"Agente nao respondeu em 25 segundos"}
 
 

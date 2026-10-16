@@ -146,6 +146,11 @@ async def finish(session_hash,challenge_id,response):
         db.execute("COMMIT")
     reply=await asyncio.to_thread(queue_and_wait,"readonly_complete","",
         OWNER_VPS_ID,challenge_id=challenge_id,response=response,envelope=fresh)
+    if isinstance(reply,dict) and reply.get("state")=="pending_confirmation":
+        # No success/failure claim: a claimed job may finish after timeout.
+        return {"state":"pending_confirmation","executed":None,
+                "job_id":reply.get("job_id"),
+                "note":"Waiting for independently verified broker result"}
     if not isinstance(reply,dict) or "error" in reply:
         return {"error":reply.get("error","Broker unavailable")
                 if isinstance(reply,dict) else "Broker unavailable"}
