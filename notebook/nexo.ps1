@@ -13,6 +13,7 @@ $remoteLog=Join-Path $homeDir 'remote.log'
 $remoteTask='NEXORemote'
 $watchdogTask='NEXORemoteWatchdog'
 $remoteHealth=Join-Path $homeDir 'remote.health.json'
+$remoteWatchdogCooldown=Join-Path $homeDir 'remote-watchdog-last-restart.txt'
 $remoteEndpoint='http://10.8.0.1:18767'
 $auditUrl='https://nexo.neuro-diagnosis.tech/approve/audit'
 $bin=Join-Path $homeDir 'bin'
@@ -84,7 +85,14 @@ function RemoteEnsure {
         (([DateTime]::UtcNow)-([datetime]$_.CreationDate).ToUniversalTime()).TotalSeconds -lt 180
     })
     if ($young.Count) { return }
+    # Prevent repeated churn if the server is reachable but credentials or
+    # the application endpoint itself reject requests. At most once per 15 min.
+    if (Test-Path -LiteralPath $remoteWatchdogCooldown) {
+        $elapsed=([DateTime]::UtcNow - (Get-Item -LiteralPath $remoteWatchdogCooldown).LastWriteTimeUtc).TotalSeconds
+        if ($elapsed -lt 900) { return }
+    }
     Write-Warning 'Gateway acessivel, mas sem heartbeat recente. Recuperando apenas NEXO Remote.'
+    Set-Content -LiteralPath $remoteWatchdogCooldown -Value 'attempted' -Encoding ASCII
     StopRemoteService
     StartRemoteService
 }
@@ -123,7 +131,7 @@ function SetupLauncher {
 function TestCode {
     $python=PythonExe
     if (-not (Test-Path $agent)) { Fail 'Codigo do agente ausente.' }
-    foreach ($pattern in @('test_project_files.py','test_remote_process.py','test_project_search.py','test_terminal_policy.py','test_windows_cli_surface.py')) {
+    foreach ($pattern in @('test_project_files.py','test_remote_process.py','test_project_search.py','test_terminal_policy.py','test_windows_cli_surface.py','test_remote_resilience.py')) {
         & $python -m unittest discover -s (Join-Path $source 'tests') -p $pattern
         if ($LASTEXITCODE -ne 0) { Fail ('Testes nao passaram: '+$pattern) }
     }
