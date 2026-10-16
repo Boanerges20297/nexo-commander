@@ -72,6 +72,32 @@ class AgentBrokerTests(unittest.TestCase):
             runner=lambda *a, **kw: self.fail("Should never execute"))
         self.assertIn("error", result)
 
+    def test_sti_vpn_diagnostics_are_read_only_fixed_argv(self):
+        argv = nexo_docker_ops.command(
+            {"action": "docker_query", "kind": "sti-vpn", "target": "", "network": ""})
+        self.assertEqual(argv, [
+            "python3", "/opt/nexo-commander/scripts/nexo_peer_access.py", "check"])
+        self.assertEqual(docker_tasks._checked("sti-vpn", ""),
+                         {"kind": "sti-vpn", "target": "", "network": ""})
+
+    def test_sti_vpn_reconcile_requires_mutation_class_and_no_arguments(self):
+        argv = nexo_docker_ops.command(
+            {"action": "docker_mutate", "kind": "sti-vpn.reconcile",
+             "target": "", "network": ""})
+        self.assertEqual(argv, [
+            "python3", "/opt/nexo-commander/scripts/nexo_peer_access.py", "apply"])
+        for kind, target, network, action in (
+            ("sti-vpn", "somos-enigma", "", "docker_query"),
+            ("sti-vpn.reconcile", "somos-enigma", "", "docker_mutate"),
+            ("sti-vpn.reconcile", "", "wg-easy_default", "docker_mutate"),
+            ("sti-vpn.reconcile", "", "", "docker_query"),
+        ):
+            with self.subTest(kind=kind, target=target, action=action):
+                self.assertIn("error", nexo_docker_ops.handle(
+                    {"action": action, "kind": kind,
+                     "target": target, "network": network},
+                    runner=lambda *a, **kw: self.fail("No execution on invalid job")))
+
     def test_redacts_sensitive_log_lines_and_limits_output(self):
         def fake_run(*args, **kwargs):
             return types.SimpleNamespace(returncode=0,
@@ -148,6 +174,20 @@ class GatewayBrokerTests(unittest.TestCase):
         self.grant_root()
         second = docker_tasks.operation("container.restart", "somos-enigma")
         self.assertEqual(second.get("status"), "approval_required")
+
+    def test_sti_vpn_route_repair_requires_biometric_and_exact_owner_consent(self):
+        pending_passkey = docker_tasks.operation("sti-vpn.reconcile", "")
+        self.assertEqual(pending_passkey.get("status"), "owner_passkey_required")
+        with closing(device_registry.connection()) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
+        self.grant_root()
+        pending_owner = docker_tasks.operation("sti-vpn.reconcile", "")
+        self.assertEqual(pending_owner.get("status"), "approval_required")
+        self.assertEqual(pending_owner.get("operation"), "sti-vpn.reconcile ")
+        with closing(device_registry.connection()) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
 
     def test_owner_must_approve_exact_payload_and_then_grant_is_single_use(self):
         self.grant_root()
