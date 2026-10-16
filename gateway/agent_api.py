@@ -190,6 +190,11 @@ async def next_remote_job(request: Request):
                     or not root_sessions.valid(db,device_id,instance_id))
         elif root_sessions.enabled_device(device_id):
             expired=not root_sessions.valid(db,device_id,instance_id)
+    if expired and job:
+        # Revoked during claim: answer the waiting request without dispatching.
+        terminal_jobs.complete(device_id,auth[7:],instance_id,job["job_id"],
+                               {"error":"Root revogado antes da entrega"})
+        job={}
     return JSONResponse({"job":job or None,"revoke_all":expired})
 
 

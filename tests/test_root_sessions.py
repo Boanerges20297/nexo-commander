@@ -64,6 +64,26 @@ class RootSessionTests(unittest.TestCase):
         with self.connect() as db:
             return root_sessions.valid(db,DEVICE,INSTANCE)
 
+    def test_queued_work_is_not_delivered_after_root_revocation(self):
+        import json
+        job_id=str(uuid.uuid4())
+        with self.connect() as db:
+            db.execute("""INSERT INTO nexo_terminal_jobs
+                (job_id,device_id,instance_id,action,payload,state,created)
+                VALUES(?,?,?,?,?,'queued',?)""",
+                (job_id,DEVICE,INSTANCE,"input",json.dumps({
+                    "session_id":str(uuid.uuid4()),
+                    "data":"git push origin main\n"}),int(time.time())))
+        with patch.object(terminal_jobs,"ENABLED",True),patch.object(
+                terminal_jobs,"_auth",return_value=True),patch.object(
+                terminal_jobs,"connection",self.connect):
+            result=terminal_jobs.claim(DEVICE,"test",INSTANCE)
+        self.assertEqual(result,{})
+        with self.connect() as db:
+            state=db.execute("SELECT state FROM nexo_terminal_jobs WHERE job_id=?",
+                             (job_id,)).fetchone()[0]
+        self.assertEqual(state,"queued")
+
     def test_unconfigured_root_agent_fails_closed(self):
         with patch.object(root_sessions,"ROOT_DEVICE",""), patch.object(
                 terminal_jobs,"ENABLED",True),patch.object(

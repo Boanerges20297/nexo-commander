@@ -327,12 +327,18 @@ def claim(device_id, secret, instance_id):
         if not _auth(db, device_id, secret):
             db.execute("ROLLBACK")
             return None
-        agent = db.execute("""SELECT last_seen FROM nexo_remote_agents
+        agent = db.execute("""SELECT last_seen,launcher_user FROM nexo_remote_agents
                               WHERE device_id=? AND instance_id=?""",
                            (device_id, instance_id)).fetchone()
         if not agent or now - agent[0] > AGENT_STALE_SECONDS:
             db.execute("ROLLBACK")
             return None
+        # Never forward queued root work without a current owner lease.
+        if agent[1] == "root":
+            from root_sessions import enabled_device, valid as valid_root
+            if not enabled_device(device_id) or not valid_root(db,device_id,instance_id):
+                db.execute("COMMIT")
+                return {}
         db.execute("""UPDATE nexo_terminal_jobs SET state='expired'
                       WHERE device_id=? AND state='queued' AND created<?""",
                    (device_id, now - JOB_STALE_SECONDS))
