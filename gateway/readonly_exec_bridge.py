@@ -89,8 +89,9 @@ async def begin(session_hash,plan_id):
         cid=reply["challenge_id"]
         raw=_decode(reply["webauthn_challenge"])
         expiry=reply["expires"]
+        returned_at=int(time.time())
         if (not _uuid(cid) or len(raw)!=32 or type(expiry)!=int
-                or not now<expiry<=now+95
+                or not returned_at<expiry<=returned_at+95
                 or reply["intent"]!="read_only_execution"
                 or reply["executable"] is not False
                 or reply["plan_id"]!=plan_id

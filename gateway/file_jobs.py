@@ -20,6 +20,9 @@ ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text",
 MAX_REQUEST_BYTES=100_000
 MAX_RESULT_BYTES=27_000
 WAIT_SECONDS=25
+# Signed-plan origin leases are valid for only 10 seconds at the broker.
+# Never leave these jobs waiting in the ordinary 25-second device queue.
+READONLY_WAIT_SECONDS=7
 HEX=re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -221,7 +224,9 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
             "INSERT INTO nexo_file_jobs(job_id,device_id,task,state,created) VALUES(?,?,?,?,?)",
             (job,device,raw,"queued",now)
         )
-    until=time.monotonic()+WAIT_SECONDS
+    wait_seconds=(READONLY_WAIT_SECONDS if operation in READONLY_OPS
+                  else WAIT_SECONDS)
+    until=time.monotonic()+wait_seconds
     while time.monotonic()<until:
         with db_open() as db:
             record=db.execute("SELECT state,result FROM nexo_file_jobs WHERE job_id=?",(job,)).fetchone()
@@ -240,6 +245,9 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
             result=json.loads(row[1] or "{}")
             db.execute("DELETE FROM nexo_file_jobs WHERE job_id=?",(job,))
             return result
+    if operation in READONLY_OPS:
+        return {"error":"Agente nao confirmou a tarefa antes do prazo seguro; "
+                        "nenhuma conclusão foi confirmada pelo Gateway"}
     return {"error":"Agente nao respondeu em 25 segundos"}
 
 
