@@ -254,6 +254,23 @@ class GatewayBrokerTests(unittest.TestCase):
         self.assertEqual(docker_tasks.root_authorization_status()["state"],
                          "awaiting_passkey")
 
+    def test_mutating_job_is_not_claimed_after_biometric_expiry(self):
+        # A previously queued privileged job may not execute after expiry,
+        # even if it somehow remains in the persistent job table.
+        job_id = str(uuid.uuid4())
+        payload = '{"kind":"container.restart","target":"somos-enigma","network":""}'
+        with closing(device_registry.connection()) as db:
+            terminal_jobs.init(db)
+            db.execute("""INSERT INTO nexo_terminal_jobs
+                (job_id,device_id,instance_id,action,payload,state,created)
+                VALUES(?,?,?,'docker_mutate',?,'queued',?)""",
+                (job_id,self.device,self.instance,payload,int(time.time())))
+        self.assertFalse(terminal_jobs.claim(self.device,self.secret,self.instance))
+        self.grant_root()
+        claimed = terminal_jobs.claim(self.device,self.secret,self.instance)
+        self.assertEqual(claimed["job_id"],job_id)
+        self.assertEqual(claimed["action"],"docker_mutate")
+
     def test_only_broker_job_claimable_without_root_shell_lease(self):
         now = int(time.time())
         with closing(device_registry.connection()) as db:
