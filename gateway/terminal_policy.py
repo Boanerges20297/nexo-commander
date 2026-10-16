@@ -14,6 +14,7 @@ _DESTRUCTIVE = (
     r"(?i)\bdocker\s+compose\b[^\n]*\bdown\b[^\n]*(?:-v|--volumes)",
     r"(?i)\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f|push\b[^\n]*--force|branch\s+-D)\b",
     r"(?i)(?:^|[;&|]\s*)(?:Remove-Item|del|erase|rmdir|rd)\b[^\n]*(?:-Recurse|-Force|/s|/q)",
+    r"(?i)(?<![\w-])(?:rm|Remove-Item|del|erase|rmdir|rd)\b",
 )
 
 _CRITICAL = (
@@ -24,6 +25,7 @@ _CRITICAL = (
     r"(?i)\bdocker\s+(?:stop|restart|kill|rm|rmi|network\s+rm|compose\s+down)\b",
     r"(?i)\bgit\s+(?:push|rebase|merge|cherry-pick|commit|tag\s+-d)\b",
     r"(?i)(?:^|[;&|]\s*)(?:reg|sc|runas|bcdedit|Set-LocalUser|New-LocalUser|Remove-LocalUser)\b",
+    r"(?i)\b(?:Stop-Service|Restart-Service|Set-Service|New-Service|Remove-Service|Set-ExecutionPolicy|Set-NetFirewallProfile|New-NetFirewallRule|Remove-NetFirewallRule|Enable-NetFirewallRule|Disable-NetFirewallRule)\b",
     r"(?i)(?:^|[;&|]\s*)(?:mount|umount)\b",
 )
 

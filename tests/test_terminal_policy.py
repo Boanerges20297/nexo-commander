@@ -48,6 +48,32 @@ class TerminalPolicyTests(unittest.TestCase):
                 terminal_policy.classify(command)["risk"],
                 "destructive",command)
 
+    def test_simple_deletions_are_destructive(self):
+        for command in (
+            "Remove-Item C:\\dados\\arquivo.txt\n",
+            "del C:\\dados\\arquivo.txt\n",
+            "rm -f /tmp/dados.txt\n",
+            "rmdir C:\\dados\n",
+        ):
+            self.assertEqual(terminal_policy.classify(command)["risk"],
+                             "destructive",command)
+
+    def test_windows_service_and_firewall_mutations_require_approval(self):
+        for command in (
+            "Stop-Service NEXO\n",
+            "Restart-Service Spooler\n",
+            "Set-ExecutionPolicy Bypass\n",
+            "Set-NetFirewallProfile -Profile Domain -Enabled False\n",
+            "Remove-NetFirewallRule -DisplayName Demo\n",
+        ):
+            self.assertEqual(terminal_policy.classify(command)["risk"],
+                             "critical",command)
+
+    def test_docker_run_rm_option_is_not_a_delete_command(self):
+        self.assertEqual(
+            terminal_policy.classify("docker run --rm alpine echo ok\n")["risk"],
+            "normal")
+
     def test_common_secrets_are_redacted(self):
         value=terminal_policy.redact(
             "curl -H 'Authorization: Bearer abcdef123456789' "
