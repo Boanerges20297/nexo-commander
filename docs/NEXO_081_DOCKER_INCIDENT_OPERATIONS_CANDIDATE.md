@@ -50,7 +50,7 @@ hash-linked audit are reused, not bypassed.
   access or transient systemd proxy creation. Those need separate privileged
   broker design/security review if required.
 * The root agent and Gateway **must** be deployed together. An old resident
-  agent cannot handle `docker_task`. No automatic production deploy.
+  agent cannot handle `docker_query` or `docker_mutate`. No automatic production deploy.
 
 ## Validation before any merge/deploy
 
@@ -68,10 +68,26 @@ hash-linked audit are reused, not bypassed.
 6. Deploy through the NEXO official controlled release path, with validated
    rollback to previous Gateway/agent binaries. Never overwrite Git remote
    `main` from local STI/VPS files.
-7. Refresh/reconnect the NEXO MCP integration after Gateway deployment so the\n   three new tools are discoverable by the ChatGPT client. Confirm no root\n   terminal call is needed for Docker diagnostics.\n8. Confirm Somos o Enigma API and public health remain HTTP 200 before and
+7. Refresh/reconnect the NEXO MCP integration after Gateway deployment so the
+   three new tools are discoverable by the ChatGPT client. Confirm no root
+   terminal call is needed for Docker diagnostics.
+8. Confirm Somos o Enigma API and public health remain HTTP 200 before and
    after rollout. Production ingress currently relies on a TEMPORARY
    loopback-only socket proxy, which must be made durable by its own
    separately-reviewed release. Do not reboot before addressing it.
+
+## Confirmed isolated validation (2026-10-16)
+
+* 48/48 Python tests passed in a nonprivileged temporary workspace, including
+  12 tests for the new broker and 36 existing regression tests.
+* The checkout was assembled using source files verified against GitHub blob
+  hashes. The Starlette response classes were minimally stubbed for pure
+  unit tests because the host Python has no installed Gateway dependencies.
+* Agent-to-broker-to-Docker mocked subprocess dispatch verified; no live
+  privileged Docker mutation was performed.
+* Full Gateway image build and real owner portal/WebAuthn integration in
+  isolated staging remain required before production release.
+* The gateway image Dockerfile now explicitly copies `gateway/docker_tasks.py`.
 
 ## Security acceptance
 
