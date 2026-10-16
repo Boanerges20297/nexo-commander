@@ -23,6 +23,9 @@ def _safe(job):
         job.get("kind"), job.get("target", ""), job.get("network", ""))
     if kind not in QUERIES | OPERATIONS or not isinstance(target, str) or not isinstance(network, str):
         raise ValueError("Unsupported Docker request")
+    action = job.get("action")
+    if action != ("docker_query" if kind in QUERIES else "docker_mutate"):
+        raise ValueError("Docker privilege class mismatch")
     if kind == "containers":
         if target or network:
             raise ValueError("Inventory does not accept arguments")
