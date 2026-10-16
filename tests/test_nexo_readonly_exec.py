@@ -231,6 +231,32 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertIs(result["executed"],False)
         self.runner.assert_not_called()
 
+    def test_lease_expiring_during_owner_verification_never_runs(self):
+        plan=self.prepare()
+        attestation=self.signed_origin(now=self.now)
+        clock=[self.now]
+
+        def delayed_owner_verification(**_kwargs):
+            # Delay AFTER the signature was initially accepted and
+            # BEFORE transitioning the challenge to execution.
+            clock[0]=self.now+readonly.ORIGIN_MAX_AGE+1
+            return self.good_proof
+
+        self.verifier.side_effect=delayed_owner_verification
+        with patch.object(readonly.time,"time",side_effect=lambda:clock[0]):
+            result=self.finish(plan["challenge_id"],now=self.now,
+                               origin_envelope=attestation)
+        self.assertIn("error",result)
+        self.assertIs(result["executed"],False)
+        self.assertEqual(self.db.execute(
+            "SELECT state FROM nexo_readonly_exec").fetchone()[0],"denied")
+        self.runner.assert_not_called()
+
+    def test_future_dated_plan_origin_is_denied_at_prepare(self):
+        envelope=self.signed_origin(now=self.now+3)
+        self.assertIn("error",self.prepare(origin_envelope=envelope))
+        self.runner.assert_not_called()
+
     def test_runner_fixed_argv_env_timeout_and_no_shell(self):
         completed=Mock(returncode=0,stdout=b" M docs/readme.md\n",
                        stderr=b"")

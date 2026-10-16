@@ -115,6 +115,7 @@ def prepare(db, *, plan_id, device_id, operation, target,
                 or origin["plan_id"]!=plan_id
                 or origin["device_id"]!=device_id
                 or (origin["operation"],origin["target"])!=SCOPE
+                or claims["issued_at"]>now
                 or now-claims["issued_at"]>ORIGIN_MAX_AGE):
             raise PermissionError("Unsigned or stale Gateway plan")
     except Exception:
@@ -259,7 +260,11 @@ def complete(db, challenge_id, response, *, now=None,
             FROM nexo_maintenance_owner_counter WHERE id=1""").fetchone()
         state = db.execute("""SELECT state,expires FROM nexo_readonly_exec
             WHERE challenge_id=?""", (challenge_id,)).fetchone()
-        if current != pinned or state != ("verifying", record[1]) or record[1] <= int(time.time()):
+        clock=int(time.time())
+        if (current != pinned or state != ("verifying", record[1])
+                or record[1]<=clock
+                or clock<issued or clock-issued>ORIGIN_MAX_AGE
+                or origin_envelope["claims"]["expires_at"]<=clock):
             db.execute("""UPDATE nexo_readonly_exec SET state='denied'
                 WHERE challenge_id=? AND state='verifying'""", (challenge_id,))
             _audit(db, challenge_id, "denied", int(time.time()))
