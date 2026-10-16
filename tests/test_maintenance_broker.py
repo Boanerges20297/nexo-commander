@@ -229,7 +229,7 @@ class MaintenanceProtocolTests(unittest.TestCase):
                      "response":{"id":"signed-but-untrusted"}}):
                     result=self._request(json.dumps(payload).encode())
                     self.assertEqual(result["error"],
-                                     "Read-only origin binding not deployed")
+                                     "Invalid read-only protocol message")
                     self.assertIs(result["executed"],False)
                 prep.assert_not_called()
                 complete.assert_not_called()
