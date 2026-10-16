@@ -68,7 +68,7 @@ hash-linked audit are reused, not bypassed.
 6. Deploy through the NEXO official controlled release path, with validated
    rollback to previous Gateway/agent binaries. Never overwrite Git remote
    `main` from local STI/VPS files.
-7. Confirm Somos o Enigma API and public health remain HTTP 200 before and
+7. Refresh/reconnect the NEXO MCP integration after Gateway deployment so the\n   three new tools are discoverable by the ChatGPT client. Confirm no root\n   terminal call is needed for Docker diagnostics.\n8. Confirm Somos o Enigma API and public health remain HTTP 200 before and
    after rollout. Production ingress currently relies on a TEMPORARY
    loopback-only socket proxy, which must be made durable by its own
    separately-reviewed release. Do not reboot before addressing it.
