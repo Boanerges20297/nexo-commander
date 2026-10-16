@@ -73,8 +73,10 @@ def handle(job, *, runner=subprocess.run):
     except (OSError, subprocess.TimeoutExpired):
         return {"error": "Docker diagnostic unavailable or timed out"}
     output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
-    output = LOG_SECRET.sub(lambda m: m.group(1) + "[redacted]", output)
+    # Redact the full bearer token BEFORE the generic Authorization key.
+    # Otherwise the generic rule would only hide the word "Bearer".
     output = BEARER.sub(lambda m: m.group(1) + "[redacted]", output)
+    output = LOG_SECRET.sub(lambda m: m.group(1) + "[redacted]", output)
     return {"ok": result.returncode == 0,
             "operation": job["kind"],
             "exit_code": result.returncode,
