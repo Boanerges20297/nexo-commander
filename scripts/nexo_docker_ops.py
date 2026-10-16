@@ -7,8 +7,8 @@ import re
 import subprocess
 
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
-QUERIES = frozenset(("containers", "container", "network", "logs"))
-OPERATIONS = frozenset(("container.start", "container.restart", "network.connect"))
+QUERIES = frozenset(("containers", "container", "network", "logs", "sti-vpn"))
+OPERATIONS = frozenset(("container.start", "container.restart", "network.connect", "sti-vpn.reconcile"))
 LOG_SECRET = re.compile(
     r"(?i)(\b(?:token|password|passwd|secret|api[_-]?key|authorization)"
     r"\s*[:=]\s*)([^\s,;&]+)"
@@ -30,9 +30,9 @@ def _safe(job):
     action = job.get("action")
     if action != ("docker_query" if kind in QUERIES else "docker_mutate"):
         raise ValueError("Docker privilege class mismatch")
-    if kind == "containers":
+    if kind in ("containers", "sti-vpn", "sti-vpn.reconcile"):
         if target or network:
-            raise ValueError("Inventory does not accept arguments")
+            raise ValueError("Fixed-scope task accepts no arguments")
     elif not IDENT.fullmatch(target):
         raise ValueError("Invalid Docker target")
     if kind == "network.connect":
@@ -45,6 +45,10 @@ def _safe(job):
 
 def command(job):
     kind, target, network = _safe(job)
+    if kind == "sti-vpn":
+        return ["python3", "/opt/nexo-commander/scripts/nexo_peer_access.py", "check"]
+    if kind == "sti-vpn.reconcile":
+        return ["python3", "/opt/nexo-commander/scripts/nexo_peer_access.py", "apply"]
     if kind == "containers":
         return ["docker", "ps", "-a", "--format",
                 "{{.Names}} | {{.Status}} | {{.Image}}"]
