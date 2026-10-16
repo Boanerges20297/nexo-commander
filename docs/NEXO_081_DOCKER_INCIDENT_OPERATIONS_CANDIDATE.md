@@ -89,6 +89,53 @@ hash-linked audit are reused, not bypassed.
   isolated staging remain required before production release.
 * The gateway image Dockerfile now explicitly copies `gateway/docker_tasks.py`.
 
+## STI recovery and resilience
+
+The new broker supports **fixed-scope** `docker_diagnostics(kind="sti-vpn")`
+without opening a root terminal. It executes only the already-reviewed
+`scripts/nexo_peer_access.py check`, which inspects the independent
+`NEXO-STI01` WireGuard peer and the owner's mirrored ACL/NAT rules.
+
+`request_docker_operation(kind="sti-vpn.reconcile", target="")` requires
+the two original security gates (current owner WebAuthn root lease plus
+independent one-time approval), then executes only
+`scripts/nexo_peer_access.py apply`. It does **not** edit VPN client
+identities, private keys, general firewall policy or other peers. Refuse
+all target/network arguments for these two fixed-scope operations.
+
+Windows NEXO Remote now writes an atomic non-secret `remote.health.json`
+heartbeat marker after successful Gateway round trips, every ~15 seconds.
+The Windows `NEXORemoteWatchdog` scheduled task checks every minute,
+with the same non-elevated interactive user:
+- restart the resident Remote if the process is absent;
+- if the process exists but last successful handshake is stale, restart
+  **only** when the private Gateway TCP endpoint is reachable and the process
+  is no longer freshly started;
+- never restart WireGuard, modify VPN settings or cycle the process
+  repeatedly just because the tunnel is unavailable.
+
+User commands: `nexo doctor`, `nexo remote doctor`,
+`nexo remote ensure` and `nexo remote status`.
+The heartbeat marker is local and contains no credentials.
+
+The root broker cannot repair a **physically disconnected client**, an
+uninstalled WireGuard tunnel or a broken upstream UDP path; those require
+local STI diagnostic evidence. Do not claim otherwise.
+
+## Testing and rollout status
+
+- 51/51 selected isolated tests passed on 2026-10-16 against GitHub-hash
+  verified gateway broker, root agent worker, portal and Docker tests.
+  This includes three additional STI VPN fixed-scope security tests.
+- Atomic health marker passed a direct filesystem smoke test (create,
+  replace, no secret fields). Windows watchdog structure inspected
+  statically; real Windows Scheduled Task lifecycle is still unverified.
+- The Gateway runs in `0.8.0` in production. This PR remains **source
+  only** until the Gateway image, resident root agent and STI Windows
+  updater are deployed in a controlled sequence and observed end-to-end.
+- Do not disrupt the parallel Somos o Enigma Play AAB runner. Confirm it
+  is finished before rolling out NEXO infrastructure on the same VPS.
+
 ## Security acceptance
 
 * Shell injection and extra argv/options are rejected in BOTH layers.
