@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir webauthn==2.6.0 \
     && mkdir -p /etc/nexo /run/nexo-maintenance /var/lib/nexo-maintenance
-COPY scripts/nexo_owner_proof.py scripts/nexo_maintenance_broker.py scripts/nexo_readonly_exec.py ./
+COPY scripts/nexo_owner_proof.py scripts/nexo_maintenance_broker.py scripts/nexo_readonly_exec.py scripts/nexo_plan_origin.py ./
 # Still root for the pinned PUBLIC key; all Linux caps must be removed at runtime.
 # MUST run with --network none --read-only and repo bind mounted read-only.
 USER 0

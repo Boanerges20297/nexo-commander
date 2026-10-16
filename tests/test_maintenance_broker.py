@@ -153,6 +153,57 @@ class MaintenanceProtocolTests(unittest.TestCase):
             self.assertFalse(response["executable"])
 
 
+    def test_gateway_signed_plan_origin_is_verifiable_but_never_executable(self):
+        import base64
+        import hashlib
+        import os
+        import time
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+
+        key=Ed25519PrivateKey.generate()
+        pub=Path(self.temp.name)/"gateway-origin.pub"
+        pub.write_bytes(key.public_key().public_bytes(
+            serialization.Encoding.Raw,serialization.PublicFormat.Raw))
+        pub.chmod(0o600)
+        now=int(time.time())
+        b64=lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        claims={
+            "purpose":broker.plan_origin.PURPOSE,"issuer":broker.plan_origin.ISSUER,
+            "plan_id":self.plan,"task_id":"readonly-test-001",
+            "device_id":self.device,"operation":"git.status",
+            "target":"nexo-commander","issued_at":now,"expires_at":now+70,
+            "nonce":b64(os.urandom(32)),
+            "description_sha256":hashlib.sha256(b"read-only").hexdigest(),
+            "plan_manifest_sha256":hashlib.sha256(b"manifest").hexdigest()}
+        envelope={"claims":claims,
+                  "signature":b64(key.sign(broker.plan_origin.canonical(claims)))}
+        request={"action":"verify_plan_origin","envelope":envelope}
+        with patch.object(broker,"GATEWAY_ORIGIN_PUBLIC_KEY",pub), patch.dict(
+                "os.environ",{"NEXO_READONLY_EXEC_ENABLED":"yes"}):
+            valid=self._request(json.dumps(request).encode())
+            self.assertTrue(valid["origin_verified"])
+            self.assertIs(valid["executable"],False)
+            self.assertEqual(valid["manifest_sha256"],claims["plan_manifest_sha256"])
+            # Origin proof never enables the separately disabled execution RPC.
+            refused=self._request(json.dumps({
+                "action":"readonly_prepare","plan_id":self.plan,
+                "device_id":self.device,"operation":"git.status",
+                "target":"nexo-commander"}).encode())
+            self.assertIs(refused["executed"],False)
+            self.assertIn("error",refused)
+            forged=dict(request,envelope={"claims":dict(claims,operation="git.fetch"),
+                                          "signature":envelope["signature"]})
+            self.assertIn("error",self._request(json.dumps(forged).encode()))
+            other=dict(request,envelope={"claims":dict(claims,plan_id=str(uuid.uuid4())),
+                                         "signature":envelope["signature"]})
+            self.assertIn("error",self._request(json.dumps(other).encode()))
+            pub.chmod(0o644)
+            self.assertIn("error",self._request(json.dumps(request).encode()))
+            pub.chmod(0o600)
+        self.assertFalse(self.db.execute("SELECT name FROM sqlite_master "
+            "WHERE name='nexo_readonly_exec'").fetchone())
+
     def test_readonly_rpc_default_disabled(self):
         request={"action":"readonly_prepare","plan_id":self.plan,
                  "device_id":self.device,"operation":"git.status",

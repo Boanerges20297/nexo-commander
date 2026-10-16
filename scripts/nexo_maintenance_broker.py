@@ -10,12 +10,14 @@ from pathlib import Path
 from nexo_owner_proof import (PINNED_KEY, challenge_for, encode64,
                               decode64, verify_assertion)
 import nexo_readonly_exec as readonly_exec
+import nexo_plan_origin as plan_origin
 
 SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
 DB=Path("/var/lib/nexo-maintenance/challenges.sqlite3")
 CLIENT="nexo-agent"
 LIFETIME=90
 CAPACITY=20
+GATEWAY_ORIGIN_PUBLIC_KEY=Path("/etc/nexo/gateway-plan-origin.pub")
 CATALOG=frozenset({
     ("docker.restart","nexo-gateway"),
     ("docker.restart","nexo-agent-hub"),
@@ -234,6 +236,18 @@ def handle(conn,expected_uid,db):
                 "action","challenge_id","response"}:
             return prove_owner_signature(db,request["challenge_id"],
                                          request["response"])
+        # Standalone origin VERIFY only; this is not an execution or grant
+        # endpoint. A valid signature cannot authorize any maintenance.
+        if request["action"]=="verify_plan_origin" and set(request)=={
+                "action","envelope"}:
+            try:
+                verified=plan_origin.verify_origin(
+                    request["envelope"],trusted_key=GATEWAY_ORIGIN_PUBLIC_KEY)
+                return verified if verified.get("executable") is False else {
+                    "error":"Unexpected execution authority","executable":False}
+            except Exception:
+                return {"error":"Gateway plan origin could not be verified",
+                        "origin_verified":False,"executable":False}
         # Fail closed even if an operator sets the experimental flag:
         # the independent Gateway-signed plan check is not yet wired here.
         # No execution RPC is reachable through this production-facing socket.
