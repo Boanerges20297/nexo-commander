@@ -184,7 +184,7 @@ class GatewayBrokerTests(unittest.TestCase):
         self.grant_root()
         pending_owner = docker_tasks.operation("sti-vpn.reconcile", "")
         self.assertEqual(pending_owner.get("status"), "approval_required")
-        self.assertEqual(pending_owner.get("operation"), "sti-vpn.reconcile ")
+        self.assertEqual(pending_owner.get("operation"), "sti-vpn.reconcile")
         with closing(device_registry.connection()) as db:
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
