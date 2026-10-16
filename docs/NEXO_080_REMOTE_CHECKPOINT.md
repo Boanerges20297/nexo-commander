@@ -74,3 +74,11 @@ Suite completa do projeto: 230 testes OK em container sem rede, filesystem
 read-only, capabilities removidas e no-new-privileges. O teste criptografico do
 broker roda como UID 0 apenas dentro do container porque valida ownership
 root:root da chave temporaria.
+
+Homologacao E2E isolada da imagem 0.8.0-rc1 concluida: Gateway e Agent Hub
+compartilharam a fila real; o agente Remote rodou como nobody/UID 65534 e o
+shell herdou essa identidade. Input normal executou e retornou output. O texto
+`git push origin main` foi classificado como critical e retido antes de chegar
+ao shell, criando pedido de aprovacao. A consulta de auditoria retornou
+`Integridade: OK` com os eventos normal e critical esperados. Containers,
+rede e volume temporarios foram removidos ao fim do teste.
