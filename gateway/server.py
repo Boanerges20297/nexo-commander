@@ -265,7 +265,7 @@ async def docker_diagnostics(kind: str = "containers", target: str = "") -> dict
     """Read-only Docker inventory, container health, network members or bounded redacted logs.
 
     Uses a constrained root-agent broker; never opens a privileged terminal.
-    kind: containers | container | network | logs
+    kind: containers | container | network | logs | sti-vpn (peer/ACL check)
     """
     if MODE != "oauth":
         return {"error": "Owner authentication required"}
@@ -278,7 +278,7 @@ async def request_docker_operation(kind: str, target: str,
                                    network: str = "") -> dict[str, object]:
     """Request an exact one-use OWNER decision for Docker start, restart or network connect.
 
-    The first call NEVER executes. Approve at the owner website, then call again
+    sti-vpn.reconcile repairs only the enrolled STI peer's mirrored ACL/NAT.\n    The first call NEVER executes. Approve at the owner website, then call again
     with the identical kind, target and network. No delete/stop/compose or shell.
     """
     if MODE != "oauth":
