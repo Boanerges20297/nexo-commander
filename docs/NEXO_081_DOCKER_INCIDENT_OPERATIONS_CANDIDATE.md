@@ -16,9 +16,10 @@ administrative API.
   using FIXED docker argv and bounded output. No shell and no WebAuthn lease.
 * `request_docker_operation(kind, target, network)` — only
   `container.start`, `container.restart`, `network.connect`.
-  First call queues **one exact owner approval**, and executes nothing.
-  After the owner independently approves at the existing `/approve`
-  website, make the identical call once more to execute and consume approval.
+  First call requires a **fresh root WebAuthn passkey** (without opening a
+  shell). After biometric confirmation, the next call queues **one exact
+  owner approval**, executing nothing. Only after independent approval at
+  the existing `/approve` website may the identical call execute once.
   Action and target are bound to the current agent instance.
   **No stop, delete, volume manipulation, compose, firewall or reboot.**
 * `root_authorization_status()` — passive `not_configured`,
@@ -26,17 +27,18 @@ administrative API.
   `expired` or `revoked`. Does not open a shell or mint a lease.
 
 The resident root agent revalidates the fixed-schema job. Only the designated,
-enrolled Linux root identity can claim a broker job. The existing general
-root terminal still requires a short-lived WebAuthn lease. The owner approval
+enrolled Linux root identity can claim a broker job. Read-only `docker_query`
+may run without a root-shell lease; `docker_mutate` requires a live root WebAuthn
+lease **both at enqueue and claim**. The existing general root terminal is
+unchanged and still requires WebAuthn. The owner approval
 portal, grant database, instance binding, one-time grant consumption and
 hash-linked audit are reused, not bypassed.
 
 ## Scope and known limitations
 
 * An owner authenticated via MCP may request read-only diagnostics; they do
-  not require an additional passkey. Critical Docker changes require the
-  existing separate authenticated owner portal. This phase does **not** claim
-  independent passkey approval on every Docker mutation.
+  not require an additional passkey. Critical Docker changes require a fresh WebAuthn root lease **and** a
+  separate exact, single-use approval at the authenticated owner portal.
 * Docker logs may contain application data. The output is bounded and common
   token/password fields and bearer strings are redacted. Do not use this
   facility for unrestricted secret-bearing dumps.
@@ -75,7 +77,8 @@ hash-linked audit are reused, not bypassed.
 
 * Shell injection and extra argv/options are rejected in BOTH layers.
 * Actions can only target named Docker objects; no arbitrary command/script.
-* Docker operations receive fresh, exact grants and consume them once.
+* Mutations require two gates: a fresh biometric root lease plus an exact
+  one-time owner portal grant; both checked again when queuing.
 * A different container, operation, network or agent instance needs a different
   approval.
 * The root terminal gate is unchanged, as is the independent root passkey
