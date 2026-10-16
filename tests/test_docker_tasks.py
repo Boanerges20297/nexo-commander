@@ -144,6 +144,45 @@ class GatewayBrokerTests(unittest.TestCase):
             self.assertEqual(submit.call_args.args[2], payload)
             self.assertEqual(submit.call_args.args[3], task)
 
+    def test_exact_grant_consumed_when_queued_and_cannot_be_replayed(self):
+        payload = docker_tasks._checked(
+            "container.start", "somos-enigma")
+        task = docker_tasks._task_id(self.device, self.instance, payload)
+        with closing(device_registry.connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            task_approvals.issue(db, owner_verified=True,
+                device_id=self.device, task_id=task,
+                operations=["docker_critical"], ttl_seconds=300)
+            db.execute("COMMIT")
+        jobs = []
+        def worker():
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                job = terminal_jobs.claim(self.device, self.secret, self.instance)
+                if job and job.get("action") == "docker_task":
+                    jobs.append(job)
+                    terminal_jobs.complete(
+                        self.device, self.secret, self.instance, job["job_id"],
+                        {"ok": True})
+                    return
+                time.sleep(0.02)
+        thread = threading.Thread(target=worker)
+        thread.start()
+        result = docker_tasks.operation("container.start", "somos-enigma")
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(jobs[0]["kind"], "container.start")
+        with closing(device_registry.connection()) as db:
+            self.assertFalse(task_approvals.exact_task_approved(
+                db, device_id=self.device, task_id=task,
+                operation="docker_critical"))
+        retry = docker_tasks.operation("container.start", "somos-enigma")
+        self.assertEqual(retry.get("status"), "approval_required")
+        with closing(device_registry.connection()) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
+
     def test_root_authorization_status_is_read_only(self):
         state = docker_tasks.root_authorization_status()
         self.assertEqual(state["state"], "passkey_required")
