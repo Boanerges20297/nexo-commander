@@ -38,18 +38,22 @@ def bridge(job):
     if job.get("path","")!="":
         return {"error":"Maintenance proof jobs cannot use paths"}
     op=job["operation"]
+    if op.startswith("readonly_") and "job_id" in job and not _uuid(job["job_id"]):
+        return {"error":"Invalid queued job identifier"}
+    # The queue adds job_id for tracking, never forward it as a broker field.
+    job_fields=set(job)-{"job_id"}
     if op.startswith("readonly_") and os.environ.get(
             "NEXO_READONLY_EXEC_ENABLED")!="yes":
         return {"error":"Read-only bridge disabled"}
     if op=="readonly_prepare":
-        if set(job)!={"operation","path","envelope"}:
+        if job_fields!={"operation","path","envelope"}:
             return {"error":"Unexpected read-only plan fields"}
         envelope=job.get("envelope")
         if not isinstance(envelope,dict) or set(envelope)!={"claims","signature"}:
             return {"error":"Invalid read-only plan attestation"}
         query={"action":"readonly_prepare","envelope":envelope}
     elif op=="readonly_complete":
-        if (set(job)!={"operation","path","challenge_id","response","envelope"}
+        if (job_fields!={"operation","path","challenge_id","response","envelope"}
                 or not _uuid(job.get("challenge_id"))
                 or not isinstance(job.get("response"),dict)
                 or not isinstance(job.get("envelope"),dict)):

@@ -92,7 +92,8 @@ class SignedTransportTests(unittest.TestCase):
         with patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"yes"}), patch.object(
              local,"SOCKET",sock):
             result=local.bridge({"operation":"readonly_complete",
-                    "path":"","challenge_id":self.challenge,
+                    "path":"","job_id":str(uuid.uuid4()),
+                    "challenge_id":self.challenge,
                     "response":{"id":"test"},"envelope":self.envelope})
         th.join(5)
         self.assertFalse(th.is_alive())
@@ -101,6 +102,7 @@ class SignedTransportTests(unittest.TestCase):
         self.assertEqual(seen[0]["action"],"readonly_complete")
         self.assertEqual(seen[0]["envelope"],self.envelope)
         self.assertNotIn("argv",seen[0])
+        self.assertNotIn("job_id",seen[0])
 
     def test_local_client_rejects_injection_and_flag_disabled(self):
         with patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"no"}):
@@ -118,6 +120,10 @@ class SignedTransportTests(unittest.TestCase):
                 "operation":"readonly_complete","path":"",
                 "challenge_id":"invalid",
                 "response":{},"envelope":self.envelope}))
+            self.assertIn("error",local.bridge({
+                "operation":"readonly_prepare","path":"",
+                "job_id":"invalid",
+                "envelope":self.envelope}))
 
 
 if __name__=="__main__":

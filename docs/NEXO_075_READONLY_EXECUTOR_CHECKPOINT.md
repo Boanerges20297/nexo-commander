@@ -18,6 +18,7 @@
 - Após confirmar a assinatura do proprietário, o executor **reconfere imediatamente antes da transição para execução** o vencimento do plano e a idade da comprovação Ed25519 (10 segundos). Foram adicionados testes para atraso durante verificação e assinatura datada no futuro, **ainda não executados**.
 - A revogação é revalidada pelo Gateway antes da emissão do segundo comprovante; um comprovante já emitido cria uma janela de até 10 segundos. Isto NÃO é revogação síncrona por consulta ao banco desde o broker isolado; não alegar tal garantia.
 - Os testes de origem assinada no broker, assinatura ECDSA de teste e UI passaram em rodadas anteriores. A suíte **233 testes, 1 ignorado, sem falhas** aplica-se ao núcleo ANTERIOR à integração final; não reaproveitar esse número como prova da branch WIP.
+- **Defeito confirmado em revisão estática:** `gateway/file_jobs.claim()` acrescenta `job_id` ao encaminhar a tarefa; o cliente `scripts/nexo_maintenance_client.py` exigia exatamente os campos da mensagem de negócio e rejeitava qualquer tarefa real. Corrigido na branch WIP: admite somente o campo de transporte `job_id` (UUID), não o encaminha ao broker e continua rejeitando campos extras. Teste de regressão alterado; **ainda não executado**.
 - O ensaio do transporte completo `tests/test_readonly_transport.py` foi bloqueado pela ferramenta por configurações de segurança. Não houve homologação integral desse caminho. Não contornar o bloqueio usando outra ferramenta ou modificando a invocação para evitar a restrição.
 
 ## Critérios pendentes para liberação
