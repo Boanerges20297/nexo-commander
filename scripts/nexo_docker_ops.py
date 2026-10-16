@@ -16,7 +16,7 @@ LOG_SECRET = re.compile(
 BEARER = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}")
 
 JSON_SECRET = re.compile(
-    r"""(?i)(["'](?:password|passwd|token|secret|api[_-]?key|authorization)["']\\s*:\\s*["'])([^"']+)(["'])"""
+    r"""(?i)(["'](?:password|passwd|token|secret|api[_-]?key|authorization)["']\s*:\s*["'])([^"']+)(["'])"""
 )
 
 
