@@ -76,6 +76,7 @@ class AgentBrokerTests(unittest.TestCase):
         def fake_run(*args, **kwargs):
             return types.SimpleNamespace(returncode=0,
                 stdout="token=abcdef1234 Authorization: Bearer aaaabbbbcccc password=hunter2\n"
+                       + '{"secret":"json_password_12345","token":"some token long"}\\n'
                        + "z" * 13000, stderr="")
         result = nexo_docker_ops.handle(
             {"action": "docker_query", "kind": "logs", "target": "somos-enigma"},
@@ -83,6 +84,8 @@ class AgentBrokerTests(unittest.TestCase):
         self.assertNotIn("abcdef1234", result["output"])
         self.assertNotIn("aaaabbbbcccc", result["output"])
         self.assertNotIn("hunter2", result["output"])
+        self.assertNotIn("json_password_12345", result["output"])
+        self.assertNotIn("some token long", result["output"])
         self.assertTrue(result["truncated"])
         self.assertLessEqual(len(result["output"]), 12000)
 
