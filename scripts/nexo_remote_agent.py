@@ -273,6 +273,11 @@ class SessionManager:
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
                     "pid": session.proc.pid, "running": True}
+        if action in ("docker_query", "docker_mutate"):
+            if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+                return {"error": "Docker broker requires the enrolled Linux root service"}
+            from nexo_docker_ops import handle as handle_docker
+            return handle_docker(job)
         session = self.sessions.get(sid)
         if not session:
             return {"error": "Sessão de terminal não encontrada",
@@ -309,6 +314,24 @@ def request_json(endpoint, route, secret, *, method="POST", body=None):
     )
     with urllib.request.urlopen(req, timeout=8) as response:
         return json.load(response)
+
+
+def write_heartbeat_marker(log_file, *, device_id, instance_id, now=None):
+    """Atomic non-secret local proof that the remote control channel responded.
+
+    Used by the Windows watchdog to detect a *hung agent*, not a dropped VPN.
+    Always store next to this agent's unique logfile (root/user isolation).
+    """
+    timestamp = int(time.time()) if now is None else int(now)
+    health = Path(log_file).with_suffix(".health.json")
+    path_tmp = health.with_name(health.name + ".tmp")
+    record = {
+        "last_ok_utc": timestamp,
+        "device_id": device_id,
+        "instance_id": instance_id,
+    }
+    path_tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    os.replace(path_tmp, health)
 
 
 def show_audit(endpoint, device_id, secret, limit=30):
@@ -373,6 +396,7 @@ def main():
         log.info("Foreground diagnostics mode. Ctrl+C stops remote access.")
 
     next_heartbeat = 0.0
+    next_health_marker = 0.0
     while True:
         try:
             manager.cleanup()
@@ -389,6 +413,15 @@ def main():
                 "device_id": device_id, "instance_id": instance_id})
             response = request_json(
                 args.endpoint, "/v1/remote/next?" + query, secret, method="GET")
+            # Mark only a successful full round-trip. Never declare online
+            # merely because the Windows process exists.
+            if time.monotonic() >= next_health_marker:
+                try:
+                    write_heartbeat_marker(
+                        args.log_file, device_id=device_id, instance_id=instance_id)
+                except OSError:
+                    log.warning("NEXO health marker unavailable")
+                next_health_marker = time.monotonic() + 15
             if response.get("revoke_all"):
                 manager.close_all()
             job = response.get("job")

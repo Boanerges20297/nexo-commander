@@ -98,6 +98,13 @@ def queue_request(*, device_id, task_id, description, operations, valid_minutes=
         duplicate=db.execute("""SELECT request_id,status FROM nexo_portal_requests
             WHERE device_id=? AND task_id=? AND expires>? AND status IN ('pending','approved')
             ORDER BY created DESC LIMIT 1""",(device_id,task_id,now)).fetchone()
+        if duplicate and duplicate[1] == "approved" and set(operations) == {"docker_critical"}:
+            # A consumed/expired one-use Docker approval MUST allow a new
+            # explicit owner request for the very same target and operation.
+            from task_approvals import exact_task_approved
+            if not exact_task_approved(db, device_id=device_id,
+                                       task_id=task_id, operation="docker_critical"):
+                duplicate = None
         if duplicate:
             db.execute("ROLLBACK")
             return {"request_id":duplicate[0],"status":duplicate[1],
