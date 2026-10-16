@@ -23,7 +23,7 @@ OWNER_VPS_ID="65c46fdc-405b-449c-aaad-0deb53546a34"
 SCOPE=("git.status","nexo-commander")
 CLAIMS=frozenset(("purpose","issuer","plan_id","task_id","device_id",
                   "operation","target","issued_at","expires_at","nonce",
-                  "description_sha256"))
+                  "description_sha256","plan_manifest_sha256"))
 HEX64=re.compile(r"^[0-9a-f]{64}$")
 TASK=re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
 MAX_AGE=90
@@ -90,7 +90,9 @@ def verify_origin(envelope, *, trusted_key, now=None):
             or claims["device_id"]!=OWNER_VPS_ID
             or (claims["operation"],claims["target"])!=SCOPE
             or not isinstance(claims["description_sha256"],str)
-            or not HEX64.fullmatch(claims["description_sha256"])):
+            or not HEX64.fullmatch(claims["description_sha256"])
+            or not isinstance(claims["plan_manifest_sha256"],str)
+            or not HEX64.fullmatch(claims["plan_manifest_sha256"])):
         raise PermissionError("Plan claims outside allowed scope")
     issued=claims["issued_at"]
     expires=claims["expires_at"]
@@ -112,7 +114,8 @@ def verify_origin(envelope, *, trusted_key, now=None):
     public.verify(signature,canonical(claims))
     return {"origin_verified":True,
             "plan_id":claims["plan_id"],
-            "manifest_sha256":hashlib.sha256(canonical(claims)).hexdigest(),
+            "manifest_sha256":claims["plan_manifest_sha256"],
+            "origin_attestation_sha256":hashlib.sha256(canonical(claims)).hexdigest(),
             "operation":SCOPE[0],"target":SCOPE[1],
             "device_id":OWNER_VPS_ID,
             "executable":False}

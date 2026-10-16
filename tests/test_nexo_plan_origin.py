@@ -44,6 +44,7 @@ class OriginContractTests(unittest.TestCase):
           "expires_at":self.now+90,
           "nonce":encode(os.urandom(32)),
           "description_sha256":hashlib.sha256(b"readonly status").hexdigest(),
+          "plan_manifest_sha256":hashlib.sha256(b"plan manifest").hexdigest(),
         }
 
     def tearDown(self):
@@ -73,7 +74,8 @@ class OriginContractTests(unittest.TestCase):
                           ("device_id",str(uuid.uuid4())),
                           ("operation","git.fetch"),
                           ("target","nexo-other"),
-                          ("description_sha256","f"*64)):
+                          ("description_sha256","f"*64),
+                          ("plan_manifest_sha256","e"*64)):
             att=self.signed()
             att["claims"]=dict(att["claims"],**{field:bad})
             with self.assertRaises(Exception,msg=field):

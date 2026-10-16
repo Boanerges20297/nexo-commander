@@ -5,6 +5,7 @@ Never turn these previews into executable jobs without a separate least-
 privileged broker and independent owner confirmation for critical changes.
 """
 from contextlib import closing
+import os
 import re
 import time
 import uuid
@@ -15,6 +16,9 @@ from device_registry import connection, list_devices
 TASK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
 PENDING_SECONDS = 1200
 CATALOG = {
+    ("git.status", "nexo-commander"): (
+        "low", "Consulta read-only do estado Git local do NEXO.",
+        "Sem alteração, conexão remota ou comando parametrizável."),
     ("docker.restart", "nexo-gateway"): (
         "high", "Pode interromper o painel e as chamadas MCP durante o reinício.",
         "Preservar banco/volumes e confirmar saúde após reiniciar."),
@@ -49,6 +53,9 @@ def init(db):
 
 
 def request_plan(*, device_id, task_id, operation, target, description):
+    if ((operation,target)==("git.status","nexo-commander")
+            and os.environ.get("NEXO_READONLY_PLAN_SIGNING_ENABLED")!="yes"):
+        return {"error":"Read-only plan issuance is disabled"}
     if (not isinstance(operation, str) or not isinstance(target, str)
             or (operation, target) not in CATALOG
             or not isinstance(task_id, str) or not TASK.fullmatch(task_id)
