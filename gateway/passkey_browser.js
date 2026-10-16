@@ -298,3 +298,72 @@ document.querySelectorAll("[data-broker-plan]").forEach(button => {
     }
   });
 });
+
+/* Read-only NEXO Git inspection. Enabled only after a distinct reviewed
+   Gateway, agent and independent broker rollout. No write/restart command. */
+document.querySelectorAll("[data-readonly-plan]").forEach(button => {
+  button.addEventListener("click", async () => {
+    const local = feedbackFor(button);
+    if (!navigator.credentials?.get || !window.PublicKeyCredential) {
+      report(local, "Este navegador não permite autorização biométrica.", "error");
+      return;
+    }
+    let completed = false;
+    const old = button.textContent;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "Preparando consulta segura...";
+    try {
+      const started = await api({
+        action: "begin_readonly",
+        plan_id: button.dataset.readonlyPlan,
+      });
+      if (started.executable !== false || !started.options?.challenge ||
+          started.plan?.operation !== "git.status" ||
+          started.plan?.target !== "nexo-commander")
+        throw new Error("O NEXO recusou o escopo de leitura.");
+      report(local, "Confirme no Android para executar apenas git status, " +
+        "sem alterações em arquivos ou reinício de serviços.");
+      button.textContent = "Aguardando biometria...";
+      const credential = await navigator.credentials.get({
+        publicKey: assertionOptions(started.options),
+      });
+      if (!credential) throw new Error("Autorização cancelada no Android.");
+      button.textContent = "Validando no broker...";
+      const response = {
+        id: credential.id, rawId: encode(credential.rawId), type: credential.type,
+        response: {
+          authenticatorData: encode(credential.response.authenticatorData),
+          clientDataJSON: encode(credential.response.clientDataJSON),
+          signature: encode(credential.response.signature),
+          userHandle: encode(credential.response.userHandle),
+        },
+        clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      };
+      const finished = await api({
+        action: "complete_readonly",
+        challenge_id: started.challenge_id, response,
+      });
+      if (finished.state !== "succeeded" || finished.executed !== true ||
+          finished.modified !== false || finished.operation !== "git.status" ||
+          finished.target !== "nexo-commander")
+        throw new Error("O broker não comprovou a operação de leitura.");
+      report(local, "✓ Consulta Git autorizada e realizada. Nenhum arquivo " +
+        "alterado ou serviço reiniciado. " +
+        (finished.output ? "Estado: " + finished.output : "Repositório sem alterações rastreadas."),
+        "success");
+      button.textContent = "Consulta concluída ✓";
+      completed = true;
+      local?.focus();
+    } catch (error) {
+      report(local, explain(error), "error");
+      local?.focus();
+    } finally {
+      button.removeAttribute("aria-busy");
+      if (!completed) {
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+  });
+});

@@ -1,5 +1,8 @@
 """Isolated fail-closed checks for the not-deployed read-only executor."""
 import os
+import base64
+import hashlib
+import secrets
 from pathlib import Path
 import sqlite3
 import sys
@@ -8,10 +11,12 @@ import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
 import nexo_readonly_exec as readonly
+import nexo_plan_origin as origin
 
 
 class ScopedExecutionTests(unittest.TestCase):
@@ -26,6 +31,8 @@ class ScopedExecutionTests(unittest.TestCase):
         self.env=patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"yes"})
         self.env.start()
         self.now=int(time.time())
+        self.origin_private=Ed25519PrivateKey.generate()
+        self.origin_public=self.origin_private.public_key()
         self.good_proof={"verified":True,"credential_sha256":"b"*64,"sign_count":4}
         self.verifier=Mock(return_value=self.good_proof)
         self.runner=Mock(return_value=" M docs/notes.md\n")
@@ -35,16 +42,37 @@ class ScopedExecutionTests(unittest.TestCase):
         self.db.close()
         self.tmp.cleanup()
 
+    def signed_origin(self, *, plan_id=None, now=None, manifest=None):
+        issued=self.now if now is None else now
+        enc=lambda raw:base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        claims={"purpose":origin.PURPOSE,"issuer":origin.ISSUER,
+                "plan_id":self.plan if plan_id is None else plan_id,
+                "task_id":"readonly-test-123","device_id":readonly.OWNER_VPS_ID,
+                "operation":"git.status","target":"nexo-commander",
+                "issued_at":issued,"expires_at":issued+85,
+                "nonce":enc(secrets.token_bytes(32)),
+                "description_sha256":hashlib.sha256(b"Read status").hexdigest(),
+                "plan_manifest_sha256":manifest or "f"*64}
+        return {"claims":claims,"signature":enc(
+            self.origin_private.sign(origin.canonical(claims)))}
+
     def prepare(self, **kwargs):
         args=dict(plan_id=self.plan,device_id=self.device,
                   operation="git.status",target="nexo-commander",now=self.now)
         args.update(kwargs)
+        args.setdefault("origin_envelope",self.signed_origin(
+            plan_id=args["plan_id"],now=args["now"]))
+        args.setdefault("trusted_plan_key",self.origin_public)
         return readonly.prepare(self.db,**args)
 
     def finish(self, challenge_id, response=None, **kwargs):
+        args=dict(kwargs)
+        args.setdefault("origin_envelope",self.signed_origin(
+            now=args.get("now",self.now)))
+        args.setdefault("trusted_plan_key",self.origin_public)
         return readonly.complete(self.db,challenge_id,
              {"id":"fake-test-assertion"} if response is None else response,
-             verifier=self.verifier,runner=self.runner,**kwargs)
+             verifier=self.verifier,runner=self.runner,**args)
 
     def test_disabled_by_default_and_unsigned_execute_always_blocked(self):
         with patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"no"}):
@@ -148,6 +176,59 @@ class ScopedExecutionTests(unittest.TestCase):
         result=self.finish(a["challenge_id"])
         self.assertIn("error",result)
         self.assertFalse(result["executed"])
+        self.runner.assert_not_called()
+
+    def test_missing_or_forged_gateway_origin_never_prepares(self):
+        unsigned=self.prepare(origin_envelope=None)
+        self.assertIn("error",unsigned)
+        forged=self.signed_origin()
+        forged["claims"]["operation"]="git.fetch"
+        self.assertIn("error",self.prepare(origin_envelope=forged))
+        self.assertFalse(self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='nexo_readonly_exec'").fetchone())
+        self.runner.assert_not_called()
+
+    def test_fresh_signed_origin_required_again_before_completion(self):
+        plan=self.prepare()
+        result=self.finish(plan["challenge_id"],origin_envelope=None)
+        self.assertIn("error",result)
+        self.assertIs(result["executed"],False)
+        self.assertEqual(self.db.execute(
+            "SELECT state FROM nexo_readonly_exec").fetchone()[0],"prepared")
+        self.runner.assert_not_called()
+
+    def test_signed_plan_manifest_change_rejected(self):
+        plan=self.prepare()
+        wrong=self.signed_origin(manifest="e"*64)
+        denied=self.finish(plan["challenge_id"],origin_envelope=wrong)
+        self.assertIn("error",denied)
+        self.assertIs(denied["executed"],False)
+        self.runner.assert_not_called()
+
+    def test_stale_gateway_plan_lease_rejected(self):
+        plan=self.prepare()
+        stale=self.signed_origin(now=self.now)
+        result=self.finish(plan["challenge_id"],
+                           origin_envelope=stale,now=self.now+20)
+        self.assertIn("error",result)
+        self.assertIs(result["executed"],False)
+        self.runner.assert_not_called()
+
+    def test_repeated_begin_attestation_never_completes(self):
+        first=self.signed_origin()
+        plan=self.prepare(origin_envelope=first)
+        denied=self.finish(plan["challenge_id"],origin_envelope=first)
+        self.assertIn("error",denied)
+        self.assertFalse(denied["executed"])
+        self.runner.assert_not_called()
+
+    def test_false_plan_key_cannot_sign_status(self):
+        plan=self.prepare()
+        foreign=Ed25519PrivateKey.generate().public_key()
+        result=self.finish(plan["challenge_id"],trusted_plan_key=foreign)
+        self.assertIn("error",result)
+        self.assertIs(result["executed"],False)
         self.runner.assert_not_called()
 
     def test_runner_fixed_argv_env_timeout_and_no_shell(self):

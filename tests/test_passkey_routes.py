@@ -70,6 +70,68 @@ class PasskeyRouteTests(unittest.TestCase):
             csrf=self.csrf if csrf is None else csrf,
             origin=portal.BASE if origin is None else origin)))
 
+    def test_readonly_plan_button_is_explicit_and_separate_from_preview(self):
+        import time
+        import uuid
+        original=web.readonly_bridge.ENABLED
+        web.readonly_bridge.ENABLED=True
+        try:
+            with portal._db() as db:
+                from admin_plans import init
+                init(db)
+                now=int(time.time())
+                plan=str(uuid.uuid4())
+                db.execute("""INSERT INTO devices(device_id,hostname,platform,
+                    secret_hash,enrolled_at,last_seen,agent_version)
+                    VALUES (?,?,?,?,?,?,?)""",(
+                    web.readonly_bridge.OWNER_VPS_ID,"bta","linux",
+                    "a"*64,now,now,"linux-0.4.1"))
+                db.execute("""INSERT INTO nexo_admin_plans
+                    (plan_id,device_id,task_id,operation,target,description,
+                     risk,impact,validation,manifest_sha256,created,expires)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",(
+                    plan,web.readonly_bridge.OWNER_VPS_ID,"readonly-test",
+                    "git.status","nexo-commander","Apenas consultar",
+                    "low","consulta","sem mudança","f"*64,now,now+300))
+            response=asyncio.run(self.view(req(
+                "GET","/approve/passkeys",cookie=self.cookie)))
+            page=response.body.decode()
+            self.assertIn('data-readonly-plan="'+plan+'"',page)
+            self.assertIn("Autorizar consulta Git (biometria)",page)
+            self.assertIn("executará somente",page)
+            self.assertNotIn('data-broker-plan="'+plan+'"',page)
+        finally:
+            web.readonly_bridge.ENABLED=original
+
+    def test_readonly_api_preserves_owner_session_origin_and_csrf(self):
+        from unittest.mock import AsyncMock
+        for body in ({"action":"begin_readonly","plan_id":"fake"},
+                     {"action":"complete_readonly","challenge_id":"fake",
+                      "response":{}}):
+            self.assertEqual(self.run_api(body,cookie="").status_code,401)
+            self.assertEqual(self.run_api(body,csrf="bad").status_code,403)
+            self.assertEqual(self.run_api(body,
+                origin="https://malicious.example").status_code,403)
+        with patch.object(web.readonly_bridge,"begin",
+              new_callable=AsyncMock,return_value={"error":"Disabled"}) as begin:
+            response=self.run_api({"action":"begin_readonly","plan_id":"fake"})
+            self.assertEqual(response.status_code,400)
+            begin.assert_awaited_once()
+        with patch.object(web.readonly_bridge,"finish",
+              new_callable=AsyncMock,return_value={"error":"Disabled"}) as finish:
+            response=self.run_api({"action":"complete_readonly",
+                "challenge_id":"fake","response":{}})
+            self.assertEqual(response.status_code,400)
+            finish.assert_awaited_once()
+
+    def test_readonly_browser_never_treats_biometrics_as_command_success(self):
+        js=web.JS_SOURCE
+        self.assertIn('data-readonly-plan',js)
+        self.assertIn('action: "begin_readonly"',js)
+        self.assertIn('action: "complete_readonly"',js)
+        self.assertIn('finished.modified !== false',js)
+        self.assertIn('finished.executed !== true',js)
+
     def test_anonymous_cannot_view_personal_plan(self):
         result=asyncio.run(self.view(req("GET","/approve/passkeys")))
         self.assertEqual(result.status_code,200)

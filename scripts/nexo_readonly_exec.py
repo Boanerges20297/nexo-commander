@@ -15,12 +15,15 @@ import uuid
 from pathlib import Path
 
 from nexo_owner_proof import PINNED_KEY, decode64, encode64, verify_assertion
+import nexo_plan_origin as plan_origin
 
 PURPOSE = "NEXO read-only execution intent v1"
 SCOPE = ("git.status", "nexo-commander")
 OWNER_VPS_ID = "65c46fdc-405b-449c-aaad-0deb53546a34"
 REPO = Path("/opt/nexo-commander")
 TTL = 90
+ORIGIN_KEY = Path('/etc/nexo/gateway-plan-origin.pub')
+ORIGIN_MAX_AGE = 10
 
 
 def canonical(obj):
@@ -44,6 +47,8 @@ def init(db):
         target TEXT NOT NULL CHECK(target='nexo-commander'),
         challenge TEXT NOT NULL,
         manifest_sha256 TEXT NOT NULL,
+        origin_manifest_sha256 TEXT NOT NULL,
+        origin_nonce TEXT NOT NULL,
         created INTEGER NOT NULL,
         expires INTEGER NOT NULL,
         state TEXT NOT NULL CHECK(state IN
@@ -91,7 +96,8 @@ def _enabled():
     return os.environ.get("NEXO_READONLY_EXEC_ENABLED", "no") == "yes"
 
 
-def prepare(db, *, plan_id, device_id, operation, target, now=None):
+def prepare(db, *, plan_id, device_id, operation, target,
+            origin_envelope=None, trusted_plan_key=ORIGIN_KEY, now=None):
     if not _enabled():
         return {"error": "Read-only executor is disabled"}
     if (not _uuid(plan_id) or device_id != OWNER_VPS_ID
@@ -100,6 +106,19 @@ def prepare(db, *, plan_id, device_id, operation, target, now=None):
     now = int(time.time()) if now is None else now
     if type(now) is not int or now < 0:
         return {"error": "Invalid clock"}
+    try:
+        origin=plan_origin.verify_origin(
+            origin_envelope,trusted_key=trusted_plan_key,now=now)
+        claims=origin_envelope["claims"]
+        if (origin.get("origin_verified") is not True
+                or origin.get("executable") is not False
+                or origin["plan_id"]!=plan_id
+                or origin["device_id"]!=device_id
+                or (origin["operation"],origin["target"])!=SCOPE
+                or now-claims["issued_at"]>ORIGIN_MAX_AGE):
+            raise PermissionError("Unsigned or stale Gateway plan")
+    except Exception:
+        return {"error":"Gateway-signed read-only plan required"}
     init(db)
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -114,13 +133,18 @@ def prepare(db, *, plan_id, device_id, operation, target, now=None):
         manifest = {"purpose": PURPOSE, "challenge_id": challenge_id,
                     "plan_id": plan_id, "device_id": device_id,
                     "operation": operation, "target": target,
-                    "expires": expires, "nonce": nonce}
+                    "expires": expires, "nonce": nonce,
+                    "origin_manifest_sha256":origin["manifest_sha256"]}
         raw = hashlib.sha256(canonical(manifest)).digest()
         digest = hashlib.sha256(canonical(manifest)).hexdigest()
-        db.execute("""INSERT INTO nexo_readonly_exec VALUES
-                      (?,?,?,?,?,?,?, ?,?,'prepared')""",
-                   (challenge_id, plan_id, device_id, operation, target,
-                    encode64(raw), digest, now, expires))
+        db.execute("""INSERT INTO nexo_readonly_exec
+            (challenge_id,plan_id,device_id,operation,target,
+             challenge,manifest_sha256,origin_manifest_sha256,origin_nonce,
+             created,expires,state)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,'prepared')""",
+                   (challenge_id,plan_id,device_id,operation,target,
+                    encode64(raw),digest,origin["manifest_sha256"],
+                    claims["nonce"],now,expires))
         _audit(db, challenge_id, "prepared", now)
         db.execute("COMMIT")
     except BaseException:
@@ -157,6 +181,7 @@ def run_git_status():
 
 def complete(db, challenge_id, response, *, now=None,
              trusted_path=PINNED_KEY, expected_uid=0,
+             origin_envelope=None, trusted_plan_key=ORIGIN_KEY,
              verifier=None, runner=None):
     if not _enabled():
         return {"error": "Read-only executor is disabled"}
@@ -165,18 +190,36 @@ def complete(db, challenge_id, response, *, now=None,
     now = int(time.time()) if now is None else now
     if type(now) is not int or now < 0:
         return {"error": "Invalid clock"}
-    if len(canonical(response)) > 12000:
-        return {"error": "Oversized assertion"}
+    try:
+        if len(canonical(response)) > 12000:
+            return {"error": "Oversized assertion"}
+        origin=plan_origin.verify_origin(
+            origin_envelope,trusted_key=trusted_plan_key,now=now)
+        issued=origin_envelope["claims"]["issued_at"]
+        if (origin.get("origin_verified") is not True
+                or origin.get("executable") is not False
+                or issued>now or now-issued>ORIGIN_MAX_AGE):
+            raise PermissionError("Gateway plan status not freshly attested")
+    except Exception:
+        return {"error":"Fresh signed Gateway plan status required",
+                "executed":False}
     init(db)
     db.execute("BEGIN IMMEDIATE")
     try:
         verify_audit(db)
-        record = db.execute("""SELECT challenge,expires,state,operation,target
+        record = db.execute("""SELECT challenge,expires,state,operation,target,
+            plan_id,origin_manifest_sha256,origin_nonce,created
             FROM nexo_readonly_exec WHERE challenge_id=?""",
                             (challenge_id,)).fetchone()
-        if not record or record[1] <= now or record[2] != "prepared" or tuple(record[3:]) != SCOPE:
+        if (not record or record[1]<=now or record[2]!="prepared"
+                or tuple(record[3:5])!=SCOPE
+                or origin["plan_id"]!=record[5]
+                or origin["manifest_sha256"]!=record[6]
+                or origin_envelope["claims"]["nonce"]==record[7]
+                or issued<record[8]):
             db.execute("ROLLBACK")
-            return {"error": "Challenge missing, expired or consumed"}
+            return {"error":"Challenge missing, expired or plan no longer valid",
+                    "executed":False}
         db.execute("""UPDATE nexo_readonly_exec SET state='verifying'
             WHERE challenge_id=?""", (challenge_id,))
         # Share the owner's signature counter with the existing root broker.

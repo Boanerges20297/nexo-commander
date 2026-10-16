@@ -1,7 +1,11 @@
 """Real disposable WebAuthn signatures for the new execution purpose."""
 from pathlib import Path
 from unittest.mock import Mock, patch
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import os
+import base64
+import hashlib
+import secrets
 import sqlite3
 import sys
 import tempfile
@@ -15,6 +19,7 @@ sys.path.insert(0,str(ROOT/"scripts"))
 import nexo_maintenance_broker as broker
 import nexo_owner_proof as owner
 import nexo_readonly_exec as readonly
+import nexo_plan_origin as origin
 from test_nexo_owner_proof import make_credential, sign_assertion
 
 
@@ -26,6 +31,8 @@ class ExecutionRealCryptography(unittest.TestCase):
                                 isolation_level=None)
         broker.init(self.db)
         self.device=readonly.OWNER_VPS_ID
+        self.gateway_private=Ed25519PrivateKey.generate()
+        self.gateway_public=self.gateway_private.public_key()
         self.env=patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"yes"})
         self.env.start()
 
@@ -34,14 +41,31 @@ class ExecutionRealCryptography(unittest.TestCase):
         self.db.close()
         self.tmp.cleanup()
 
+    def signed_origin(self,plan_id):
+        enc=lambda raw:base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        now=int(time.time())
+        claims={"purpose":origin.PURPOSE,"issuer":origin.ISSUER,
+                "plan_id":plan_id,"task_id":"readonly-auth-test",
+                "device_id":self.device,"operation":"git.status",
+                "target":"nexo-commander","issued_at":now,
+                "expires_at":now+90,"nonce":enc(secrets.token_bytes(32)),
+                "description_sha256":hashlib.sha256(b"readonly").hexdigest(),
+                "plan_manifest_sha256":"a"*64}
+        return {"claims":claims,"signature":enc(
+            self.gateway_private.sign(origin.canonical(claims)))}
+
     def prepare(self):
-        return readonly.prepare(self.db,plan_id=str(uuid.uuid4()),
+        plan_id=str(uuid.uuid4())
+        return readonly.prepare(self.db,plan_id=plan_id,
            device_id=self.device,operation="git.status",
-           target="nexo-commander")
+           target="nexo-commander",origin_envelope=self.signed_origin(plan_id),
+           trusted_plan_key=self.gateway_public)
 
     def execute(self,plan,signed,runner):
         return readonly.complete(self.db,plan["challenge_id"],signed,
-              trusted_path=self.pin,expected_uid=os.geteuid(),runner=runner)
+              trusted_path=self.pin,expected_uid=os.geteuid(),runner=runner,
+              origin_envelope=self.signed_origin(plan["plan_id"]),
+              trusted_plan_key=self.gateway_public)
 
     def test_real_ecdsa_user_verified_once_and_counter_shared(self):
         plan=self.prepare()

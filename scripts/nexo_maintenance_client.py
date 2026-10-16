@@ -5,6 +5,7 @@ No command execution or privileged maintenance endpoint is available.
 SO_PEERCRED on the receiving socket authenticates the non-root agent.
 """
 import json
+import os
 import socket
 from pathlib import Path
 import uuid
@@ -12,7 +13,8 @@ import uuid
 SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
 MAX_REQUEST=14000
 MAX_RESPONSE=12000
-ALLOWED=frozenset(("broker_prepare","broker_prove"))
+ALLOWED=frozenset(("broker_prepare","broker_prove",
+                   "readonly_prepare","readonly_complete"))
 SCOPES=frozenset({
     ("docker.restart","nexo-gateway"),
     ("docker.restart","nexo-agent-hub"),
@@ -36,7 +38,26 @@ def bridge(job):
     if job.get("path","")!="":
         return {"error":"Maintenance proof jobs cannot use paths"}
     op=job["operation"]
-    if op=="broker_prepare":
+    if op.startswith("readonly_") and os.environ.get(
+            "NEXO_READONLY_EXEC_ENABLED")!="yes":
+        return {"error":"Read-only bridge disabled"}
+    if op=="readonly_prepare":
+        if set(job)!={"operation","path","envelope"}:
+            return {"error":"Unexpected read-only plan fields"}
+        envelope=job.get("envelope")
+        if not isinstance(envelope,dict) or set(envelope)!={"claims","signature"}:
+            return {"error":"Invalid read-only plan attestation"}
+        query={"action":"readonly_prepare","envelope":envelope}
+    elif op=="readonly_complete":
+        if (set(job)!={"operation","path","challenge_id","response","envelope"}
+                or not _uuid(job.get("challenge_id"))
+                or not isinstance(job.get("response"),dict)
+                or not isinstance(job.get("envelope"),dict)):
+            return {"error":"Invalid read-only completion"}
+        query={"action":"readonly_complete",
+               "challenge_id":job["challenge_id"],
+               "response":job["response"],"envelope":job["envelope"]}
+    elif op=="broker_prepare":
         if not all(_uuid(job.get(field)) for field in ("plan_id","broker_device_id")):
             return {"error":"Invalid maintenance plan or device"}
         operation,target=job.get("requested_operation"),job.get("target")

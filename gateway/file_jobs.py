@@ -14,8 +14,9 @@ import uuid
 from device_registry import connection, list_devices, token_hash
 
 BROKER_OPS=frozenset(("broker_prepare","broker_prove"))
+READONLY_OPS=frozenset(("readonly_prepare","readonly_complete"))
 ALLOWED=frozenset(("list_dir","read_text","write_text","patch_text",
-                   "run_process","search_files")) | BROKER_OPS
+                   "run_process","search_files")) | BROKER_OPS | READONLY_OPS
 MAX_REQUEST_BYTES=100_000
 MAX_RESULT_BYTES=27_000
 WAIT_SECONDS=25
@@ -64,6 +65,27 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
         return {"error":"Operacao nao permitida"}
     if not isinstance(path,str) or len(path)>240:
         return {"error":"Caminho invalido"}
+    if operation in READONLY_OPS:
+        from os import environ
+        if environ.get("NEXO_READONLY_EXEC_ENABLED")!="yes":
+            return {"error":"Read-only execution disabled in Gateway"}
+        if path!="":
+            return {"error":"Read-only operations cannot specify paths"}
+        if operation=="readonly_prepare":
+            if (set(kwargs)!={"envelope"} or
+                    not isinstance(kwargs["envelope"],dict) or
+                    set(kwargs["envelope"])!={"claims","signature"}):
+                return {"error":"Invalid signed read-only plan"}
+        elif (set(kwargs)!={"challenge_id","response","envelope"}
+                or not isinstance(kwargs.get("response"),dict)
+                or not isinstance(kwargs.get("envelope"),dict)):
+            return {"error":"Invalid read-only assertion"}
+        else:
+            try:
+                if str(uuid.UUID(kwargs["challenge_id"]))!=kwargs["challenge_id"]:
+                    raise ValueError
+            except (ValueError,TypeError,AttributeError):
+                return {"error":"Invalid read-only challenge ID"}
     if operation in BROKER_OPS:
         if path!="":
             return {"error":"Maintenance WebAuthn jobs cannot contain file paths"}
@@ -145,7 +167,7 @@ def queue_and_wait(operation, path, device_id="", **kwargs):
                             "--settings=config.settings.test --noinput. "
                             "O controle local 'nexo control on' tambem e obrigatorio."}
 
-    if operation in BROKER_OPS:
+    if operation in BROKER_OPS | READONLY_OPS:
         if platform!="linux" or identity.get("name")!="bta":
             return {"error":"Maintenance owner-proof bridge is VPS-only"}
         if operation=="broker_prepare" and kwargs["broker_device_id"]!=device:
