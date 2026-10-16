@@ -37,6 +37,8 @@ class AgentBrokerTests(unittest.TestCase):
              "network": "bta-license-internal"},
             {"kind": "container.restart", "target": "somos-enigma", "network": ""},
         ):
+            job["action"] = ("docker_query" if job["kind"] in nexo_docker_ops.QUERIES
+                             else "docker_mutate")
             result = nexo_docker_ops.handle(job, runner=fake_run)
             self.assertTrue(result["ok"], result)
         self.assertEqual(len(received), 6)
@@ -58,8 +60,17 @@ class AgentBrokerTests(unittest.TestCase):
             {"kind": "containers", "target": "", "arbitrary": "yes"},
         ):
             with self.subTest(job=job):
+                job.setdefault("action", "docker_query" if job["kind"] in
+                               nexo_docker_ops.QUERIES else "docker_mutate")
                 self.assertIn("error", nexo_docker_ops.handle(
                     job, runner=lambda *a, **k: self.fail("Never execute invalid job")))
+
+    def test_mutation_cannot_hide_in_read_only_job(self):
+        result = nexo_docker_ops.handle(
+            {"action": "docker_query", "kind": "container.restart",
+             "target": "somos-enigma"},
+            runner=lambda *a, **kw: self.fail("Should never execute"))
+        self.assertIn("error", result)
 
     def test_redacts_sensitive_log_lines_and_limits_output(self):
         def fake_run(*args, **kwargs):
@@ -67,7 +78,8 @@ class AgentBrokerTests(unittest.TestCase):
                 stdout="token=abcdef1234 Authorization: Bearer aaaabbbbcccc password=hunter2\n"
                        + "z" * 13000, stderr="")
         result = nexo_docker_ops.handle(
-            {"kind": "logs", "target": "somos-enigma"}, runner=fake_run)
+            {"action": "docker_query", "kind": "logs", "target": "somos-enigma"},
+            runner=fake_run)
         self.assertNotIn("abcdef1234", result["output"])
         self.assertNotIn("aaaabbbbcccc", result["output"])
         self.assertNotIn("hunter2", result["output"])
@@ -116,7 +128,26 @@ class GatewayBrokerTests(unittest.TestCase):
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
 
+    def grant_root(self):
+        with closing(device_registry.connection()) as db:
+            root_sessions.init(db)
+            db.execute("""INSERT INTO nexo_root_leases
+                (device_id,instance_id,expires,revoked,request_id)
+                VALUES(?,?,?,?,?)""",
+                (self.device,self.instance,int(time.time())+300,0,str(uuid.uuid4())))
+
+    def test_biometric_required_before_owner_can_request_mutation(self):
+        first = docker_tasks.operation("container.restart", "somos-enigma")
+        self.assertEqual(first.get("status"), "owner_passkey_required")
+        with closing(device_registry.connection()) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
+        self.grant_root()
+        second = docker_tasks.operation("container.restart", "somos-enigma")
+        self.assertEqual(second.get("status"), "approval_required")
+
     def test_owner_must_approve_exact_payload_and_then_grant_is_single_use(self):
+        self.grant_root()
         req = docker_tasks.operation("network.connect", "bta-license-admin",
                                      "bta-license-internal")
         self.assertEqual(req["status"], "approval_required", req)
@@ -145,6 +176,7 @@ class GatewayBrokerTests(unittest.TestCase):
             self.assertEqual(submit.call_args.args[3], task)
 
     def test_exact_grant_consumed_when_queued_and_cannot_be_replayed(self):
+        self.grant_root()
         payload = docker_tasks._checked(
             "container.start", "somos-enigma")
         task = docker_tasks._task_id(self.device, self.instance, payload)
@@ -159,7 +191,7 @@ class GatewayBrokerTests(unittest.TestCase):
             until = time.monotonic() + 5
             while time.monotonic() < until:
                 job = terminal_jobs.claim(self.device, self.secret, self.instance)
-                if job and job.get("action") == "docker_task":
+                if job and job.get("action") == "docker_query":
                     jobs.append(job)
                     terminal_jobs.complete(
                         self.device, self.secret, self.instance, job["job_id"],
@@ -173,6 +205,7 @@ class GatewayBrokerTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(jobs[0]["kind"], "container.start")
+        self.assertEqual(jobs[0]["action"], "docker_mutate")
         with closing(device_registry.connection()) as db:
             self.assertFalse(task_approvals.exact_task_approved(
                 db, device_id=self.device, task_id=task,
@@ -221,7 +254,7 @@ class GatewayBrokerTests(unittest.TestCase):
         thread.join(5)
         self.assertFalse(thread.is_alive())
         self.assertTrue(result.get("ok"), result)
-        self.assertEqual(received[0]["action"], "docker_task")
+        self.assertEqual(received[0]["action"], "docker_query")
         with closing(device_registry.connection()) as db:
             row = db.execute("""SELECT state FROM nexo_terminal_jobs
                                 WHERE action='start'""").fetchone()
