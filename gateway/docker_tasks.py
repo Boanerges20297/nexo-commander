@@ -15,8 +15,8 @@ from terminal_jobs import AGENT_STALE_SECONDS, init as terminal_init
 from root_sessions import ROOT_DEVICE, enabled_device
 
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
-QUERIES = frozenset(("containers", "container", "network", "logs"))
-OPERATIONS = frozenset(("container.start", "container.restart", "network.connect"))
+QUERIES = frozenset(("containers", "container", "network", "logs", "sti-vpn"))
+OPERATIONS = frozenset(("container.start", "container.restart", "network.connect", "sti-vpn.reconcile"))
 WAIT_SECONDS = 11
 
 
@@ -25,9 +25,9 @@ def _checked(kind, target, network=""):
         raise ValueError("Unsupported Docker operation")
     if not isinstance(target, str) or not isinstance(network, str):
         raise ValueError("Invalid target")
-    if kind == "containers":
+    if kind in ("containers", "sti-vpn", "sti-vpn.reconcile"):
         if target or network:
-            raise ValueError("Inventory accepts no target")
+            raise ValueError("Fixed-scope inspection/reconciliation accepts no target")
     elif not IDENT.fullmatch(target):
         raise ValueError("Invalid Docker object name")
     if kind == "network.connect":
