@@ -65,6 +65,7 @@ class WindowsRemoteResilience(unittest.TestCase):
                         code.index("StopRemoteService"))
         self.assertIn("RemoteHealthAgeSeconds", code)
         self.assertIn("StartRemoteService", code)
+        self.assertIn("$elapsed -lt 900", code)  # restart cooldown
 
     def test_windows_cli_remains_diagnostic_not_vpn_controller(self):
         for token in (
