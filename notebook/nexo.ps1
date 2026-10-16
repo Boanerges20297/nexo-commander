@@ -199,6 +199,13 @@ function RemoteLogs {
     if (Test-Path $remoteLog) { Get-Content $remoteLog -Tail 50 }
     else { Write-Host ('Sem log em '+$remoteLog) }
 }
+function RemoteAudit {
+    if (-not (Test-Path $remote)) { Fail 'NEXO Remote ausente. Execute nexo update.' }
+    if (-not (Test-Path $config)) { Fail 'Dispositivo ainda nao cadastrado.' }
+    $python=PythonExe
+    & $python $remote --audit --config $config --endpoint $remoteEndpoint --log-file $remoteLog --limit 30
+    if ($LASTEXITCODE -ne 0) { Fail 'Falha ao consultar auditoria deste dispositivo.' }
+}
 function OpenAudit {
     Write-Host ('Abrindo auditoria: '+$auditUrl)
     Start-Process $auditUrl
@@ -213,6 +220,7 @@ function ShowHelp([string]$topic='') {
         Write-Host 'nexo remote stop       para somente o NEXO Remote'
         Write-Host 'nexo remote restart    reinicia o agente residente'
         Write-Host 'nexo remote logs       mostra as ultimas 50 linhas do log'
+        Write-Host 'nexo remote audit      mostra a auditoria recente deste dispositivo'
         Write-Host 'nexo remote console    modo diagnostico em primeiro plano'
         Write-Host 'nexo remote uninstall  remove a tarefa residente; preserva o NEXO principal'
         Write-Host ''
@@ -246,6 +254,7 @@ function RemoteCommand {
         'restart' { StopRemoteService; StartRemoteService }
         'status' { RemoteStatus }
         'logs' { RemoteLogs }
+        'audit' { RemoteAudit }
         'console' { RemoteConsole }
         'uninstall' { RemoveRemoteTask }
         'help' { ShowHelp 'remote' }

@@ -15,8 +15,11 @@ nexo status
 nexo audit
 nexo remote install
 nexo remote status
+nexo remote start
+nexo remote stop
 nexo remote restart
 nexo remote logs
+nexo remote audit
 ```
 
 Comandos criticos de terminal sao retidos para aprovacao do proprietario e

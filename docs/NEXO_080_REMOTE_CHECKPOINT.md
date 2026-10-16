@@ -43,6 +43,7 @@ tratado como armazenamento de segredos.
     nexo remote stop
     nexo remote restart
     nexo remote logs
+    nexo remote audit
     nexo remote console
     nexo remote uninstall
 
@@ -69,7 +70,7 @@ proof-only foram preservados.
 
 ## Validacao
 
-Suite completa do projeto: 228 testes OK em container sem rede, filesystem
+Suite completa do projeto: 230 testes OK em container sem rede, filesystem
 read-only, capabilities removidas e no-new-privileges. O teste criptografico do
 broker roda como UID 0 apenas dentro do container porque valida ownership
 root:root da chave temporaria.

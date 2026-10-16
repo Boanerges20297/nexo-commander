@@ -19,6 +19,7 @@ class WindowsCliSurface(unittest.TestCase):
             "nexo remote stop",
             "nexo remote restart",
             "nexo remote logs",
+            "nexo remote audit",
             "nexo remote console",
             "nexo remote uninstall",
         ):

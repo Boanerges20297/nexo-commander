@@ -35,6 +35,7 @@ nexo remote start              inicia o servico
 nexo remote stop               para o servico
 nexo remote restart            reinicia o servico
 nexo remote logs               ultimas 50 linhas do log
+nexo remote audit              auditoria recente deste dispositivo
 nexo remote console            executa em primeiro plano para diagnostico
 nexo remote install            instala a unidade systemd preparada pelo projeto
 nexo remote uninstall          desabilita e remove a unidade instalada
@@ -80,6 +81,11 @@ remote_console() {
   exec python3 "$REMOTE_SCRIPT" --endpoint http://172.16.4.21:8001
 }
 
+remote_audit() {
+  [[ -f "$REMOTE_SCRIPT" ]] || die "agente remoto ausente"
+  python3 "$REMOTE_SCRIPT" --audit --limit 30 --endpoint http://172.16.4.21:8001
+}
+
 remote_command() {
   case "${1:-help}" in
     help|-help|--help|/\?) help_remote ;;
@@ -90,6 +96,7 @@ remote_command() {
     logs)
       if [[ -f "$REMOTE_LOG" ]]; then tail -n 50 "$REMOTE_LOG"
       else journalctl -u "$REMOTE_SERVICE" -n 50 --no-pager; fi ;;
+    audit) remote_audit ;;
     console) remote_console ;;
     install) remote_install ;;
     uninstall) remote_uninstall ;;

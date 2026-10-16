@@ -5,6 +5,8 @@ terminal transport. Remote terminal routes are available only when
 NEXO_REMOTE_TERMINAL_ENABLED=yes and remain private to the agent network.
 MUST NOT be published through Traefik or bound on the public host.
 """
+from contextlib import closing
+import hmac
 import os
 import re
 import uuid
@@ -12,10 +14,11 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from device_registry import enroll_once, heartbeat
+from device_registry import enroll_once, heartbeat, connection, token_hash
 from file_jobs import claim, complete
 from file_jobs import claim as claim_files, complete as complete_files
 import terminal_jobs
+import terminal_audit
 
 OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
 ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
@@ -203,6 +206,33 @@ async def complete_remote_job(request: Request):
     return JSONResponse({"accepted":True})
 
 
+async def remote_audit(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    try:
+        device_id=str(uuid.UUID(request.query_params.get("device_id","")))
+        limit=int(request.query_params.get("limit","30"))
+    except (ValueError,TypeError,AttributeError):
+        return JSONResponse({"error":"invalid audit query"},status_code=400)
+    if not 1<=limit<=100:
+        return JSONResponse({"error":"invalid audit limit"},status_code=400)
+    with closing(connection()) as db:
+        row=db.execute(
+            "SELECT secret_hash,revoked FROM devices WHERE device_id=?",
+            (device_id,)
+        ).fetchone()
+        if not row or row[1] or not hmac.compare_digest(
+                row[0],token_hash(auth[7:])):
+            return JSONResponse({"error":"unauthorized device"},status_code=401)
+        return JSONResponse({
+            "integrity":terminal_audit.verify(db),
+            "events":terminal_audit.recent_for_device(db,device_id,limit),
+        })
+
+
 app=Starlette(routes=[
     Route("/v1/health",health,methods=["GET"]),
     Route("/v1/files/next",next_file_job,methods=["GET"]),
@@ -214,4 +244,5 @@ app=Starlette(routes=[
     Route("/v1/remote/heartbeat",remote_heartbeat,methods=["POST"]),
     Route("/v1/remote/next",next_remote_job,methods=["GET"]),
     Route("/v1/remote/result",complete_remote_job,methods=["POST"]),
+    Route("/v1/remote/audit",remote_audit,methods=["GET"]),
 ])

@@ -304,6 +304,28 @@ def request_json(endpoint, route, secret, *, method="POST", body=None):
         return json.load(response)
 
 
+def show_audit(endpoint, device_id, secret, limit=30):
+    query=urllib.parse.urlencode({"device_id":device_id,"limit":limit})
+    result=request_json(
+        endpoint,"/v1/remote/audit?"+query,secret,method="GET")
+    integrity=result.get("integrity",{})
+    print("Auditoria NEXO Remote")
+    print("Integridade:", "OK" if integrity.get("ok") else "FALHA")
+    events=result.get("events") or []
+    if not events:
+        print("Sem eventos de terminal.")
+        return 0
+    for event in reversed(events):
+        when=time.strftime(
+            "%Y-%m-%d %H:%M:%S",time.localtime(event["occurred_at"]))
+        command=str(event.get("command","")).replace("\r"," ").replace(
+            "\n"," ↵ ").strip()
+        print(f"{when}  {event.get('risk','?'):11} "
+              f"{event.get('event','?'):18} {command}")
+        print("  sha256="+str(event.get("command_sha256","")))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="NEXO Remote resident terminal agent")
@@ -312,12 +334,22 @@ def main():
     parser.add_argument("--log-file", default=str(default_log()))
     parser.add_argument("--service", action="store_true",
                         help="resident mode; log to file instead of console")
+    parser.add_argument("--audit", action="store_true",
+                        help="show this device's recent terminal audit and exit")
+    parser.add_argument("--limit", type=int, default=30,
+                        help="audit rows to show (1..100)")
     args = parser.parse_args()
+    if not 1 <= args.limit <= 100:
+        parser.error("--limit must be between 1 and 100")
     log=setup_logging(args.log_file,console=not args.service)
 
     state = json.loads(Path(args.config).read_text(encoding="utf-8"))
     device_id = str(uuid.UUID(str(state["device_id"])))
     secret = str(state["secret"])
+    if args.audit:
+        if args.service:
+            parser.error("--audit cannot be combined with --service")
+        return show_audit(args.endpoint,device_id,secret,args.limit)
     instance_id = str(uuid.uuid4())
     manager = SessionManager()
     atexit.register(manager.close_all)

@@ -103,3 +103,18 @@ def recent(db,limit=30):
     names=("occurred_at","event","device_id","instance_id","session_id","risk",
            "command_sha256","command","event_hash")
     return [dict(zip(names,row)) for row in rows]
+
+
+def recent_for_device(db,device_id,limit=30):
+    if type(limit) is not int or not 1<=limit<=100:
+        raise ValueError("Invalid audit limit")
+    if not isinstance(device_id,str) or not device_id:
+        raise ValueError("Invalid audit device")
+    init(db)
+    rows=db.execute("""SELECT occurred_at,event,device_id,instance_id,
+        session_id,risk,command_sha256,command_redacted,event_hash
+        FROM nexo_terminal_audit WHERE device_id=?
+        ORDER BY id DESC LIMIT ?""",(device_id,limit)).fetchall()
+    names=("occurred_at","event","device_id","instance_id","session_id","risk",
+           "command_sha256","command","event_hash")
+    return [dict(zip(names,row)) for row in rows]
