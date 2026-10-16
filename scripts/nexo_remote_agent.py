@@ -273,6 +273,11 @@ class SessionManager:
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
                     "pid": session.proc.pid, "running": True}
+        if action == "docker_task":
+            if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+                return {"error": "Docker broker requires the enrolled Linux root service"}
+            from nexo_docker_ops import handle as handle_docker
+            return handle_docker(job)
         session = self.sessions.get(sid)
         if not session:
             return {"error": "Sessão de terminal não encontrada",
