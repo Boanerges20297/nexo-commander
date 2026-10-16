@@ -2,7 +2,7 @@
 
 ## Escopo implementado
 - **Não publicado.** NEXO Gateway continua em 0.7.4-sti3; broker operacional permanece `nexo-maintenance-proof:0.1.0`, sem acesso à rede, sem Docker socket e sem executor. Hub permanece 0.7.2.
-- Módulo novo: `scripts/nexo_readonly_exec.py`. Somente `git.status` em `/opt/nexo-commander` é permitido; **não** faz fetch, restart, escrita ou comandos genéricos.
+- Módulo novo: `scripts/nexo_readonly_exec.py`. Somente `git.status` em `/opt/nexo-commander` é permitido, fixado no ID do dispositivo BTA; **não** faz fetch, restart, escrita ou comandos genéricos.
 - RPCs experimentais `readonly_prepare` e `readonly_complete` reconhecidos no código do broker, mas **desativados por padrão** (`NEXO_READONLY_EXEC_ENABLED` ausente ou diferente de `yes`). Ainda não há encaminhamento do agente, API Gateway nem botão web para estes RPCs.
 - Desafio exclusivo de execução de leitura: `NEXO read-only execution intent v1`, com operação, alvo, plano, dispositivo, nonce e prazo de 90 segundos. Passkeys de provas `preview_only` anteriores NÃO autorizam execução.
 - Assinatura validada exclusivamente contra a chave pública root-only do broker, com o contador de assinatura compartilhado. Solicitações são consumidas atomicamente antes da operação. Repetição é rejeitada, inclusive após falha.
@@ -12,13 +12,13 @@
 
 ## Validações desta etapa
 - Suíte NEXO integral: **207 testes, OK (1 ignorado)**, em contêiner isolado sem rede, capabilities ou escrita na árvore de fontes.
-- Testes novos: execução recusada por padrão; escopo exclusivo; chave e contador; assinatura inválida; expiração; desafio consumido, replay e auditoria adulterada; resultado delimitado e sem shell; caminhos de RPC novos bloqueados sem flag.
+- Testes novos: execução recusada por padrão; escopo exclusivo e ID BTA fixado; chave e contador; assinatura inválida; expiração; desafio consumido, replay e auditoria adulterada; resultado delimitado e sem shell; caminhos de RPC novos bloqueados sem flag.
 - Smoke real de `git.status` dentro de contêiner experimental: `READ_ONLY_GIT_STATUS_OK` com repositório montado **somente leitura**, `--network none --read-only --cap-drop ALL`. Este smoke testa somente o binário/argv, NÃO simula autorização WebAuthn real.
 - Novos testes com credencial temporária geram assinatura **ECDSA real** para a finalidade de execução: aceitam a assinatura fresca e rejeitam uma assinatura antiga de prévia. Ainda não houve teste real no Android da nova finalidade nem homologação de sua interface.
 
 ## Próximos gates — exigir consentimento específico
-1. Revisar segurança: vincular o plano exato do Gateway ao broker, auditar truncamento, reinício/crash e concorrência, além de tratar políticas de erro e retenção.
-2. Integrar o agente Linux/bridge/API/UX sob flags separadas, com botão único identificando operação `git.status` e feedback persistente. Nenhuma prova antiga poderá ser promovida.
+1. **Bloqueio de ativação:** a identidade BTA está fixada no código, mas o broker ainda não valida independentemente a existência, o manifesto e o estado do plano no Gateway. Uma assinatura WebAuthn prova intenção sobre o desafio; sozinha NÃO comprova que o plano se originou do Gateway. Exigir prova autenticada da origem do plano e revalidação no broker antes de qualquer habilitação. Revisar também auditoria truncada, reinício/crash, concorrência e retenção.
+2. Integração agente Linux/bridge/API/UX sob flags separadas permanece **não implementada**. A gravação do módulo Gateway foi bloqueada pela ferramenta nesta sessão; não tentar contornar por outra via. Somente retomar quando a operação for permitida por um caminho autorizado. Nenhuma prova antiga poderá ser promovida.
 3. Subir imagem experimental em homologação **separada da produção**, com socket e DB separados, credencial pública de TESTE (nunca a chave do proprietário) e acesso read-only ao repositório de testes.
 4. Solicitar nova autorização do proprietário antes de modificar o broker operacional ou habilitar o executor na VPS. Não ampliar para `git.fetch`/reinícios sem novos testes e aprovação por tarefa.
 5. Exigir rollback para o broker proof-only e validação de Gateway + hub + STI. Não alterar VPN, WireGuard, Docker de outros projetos nem o dispositivo Windows.

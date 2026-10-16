@@ -31,7 +31,7 @@ class MaintenanceProtocolTests(unittest.TestCase):
         self.db=sqlite3.connect(str(Path(self.temp.name)/"broker.sqlite3"),
                                 isolation_level=None)
         broker.init(self.db)
-        self.device=str(uuid.uuid4())
+        self.device=broker.readonly_exec.OWNER_VPS_ID
         self.plan=str(uuid.uuid4())
 
     def tearDown(self):

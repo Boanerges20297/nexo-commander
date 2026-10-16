@@ -22,7 +22,7 @@ class ScopedExecutionTests(unittest.TestCase):
         self.db.execute("""CREATE TABLE nexo_maintenance_owner_counter
             (id INTEGER PRIMARY KEY,credential_sha256 TEXT,sign_count INTEGER)""")
         self.plan=str(uuid.uuid4())
-        self.device=str(uuid.uuid4())
+        self.device=readonly.OWNER_VPS_ID
         self.env=patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"yes"})
         self.env.start()
         self.now=int(time.time())
@@ -63,6 +63,7 @@ class ScopedExecutionTests(unittest.TestCase):
             self.assertIn("error",self.prepare(operation=op,target=target))
         self.assertIn("error",self.prepare(plan_id="bad"))
         self.assertIn("error",self.prepare(device_id="bad"))
+        self.assertIn("error",self.prepare(device_id=str(uuid.uuid4())))
         self.assertIn("error",self.prepare(now=-1))
         readonly.init(self.db)
         self.assertEqual(self.db.execute(

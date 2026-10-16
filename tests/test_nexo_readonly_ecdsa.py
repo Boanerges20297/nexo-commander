@@ -25,7 +25,7 @@ class ExecutionRealCryptography(unittest.TestCase):
         self.db=sqlite3.connect(str(Path(self.tmp.name)/"state.sqlite3"),
                                 isolation_level=None)
         broker.init(self.db)
-        self.device=str(uuid.uuid4())
+        self.device=readonly.OWNER_VPS_ID
         self.env=patch.dict(os.environ,{"NEXO_READONLY_EXEC_ENABLED":"yes"})
         self.env.start()
 

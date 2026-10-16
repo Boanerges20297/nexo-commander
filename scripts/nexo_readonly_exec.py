@@ -18,6 +18,7 @@ from nexo_owner_proof import PINNED_KEY, decode64, encode64, verify_assertion
 
 PURPOSE = "NEXO read-only execution intent v1"
 SCOPE = ("git.status", "nexo-commander")
+OWNER_VPS_ID = "65c46fdc-405b-449c-aaad-0deb53546a34"
 REPO = Path("/opt/nexo-commander")
 TTL = 90
 
@@ -93,7 +94,8 @@ def _enabled():
 def prepare(db, *, plan_id, device_id, operation, target, now=None):
     if not _enabled():
         return {"error": "Read-only executor is disabled"}
-    if not _uuid(plan_id) or not _uuid(device_id) or (operation, target) != SCOPE:
+    if (not _uuid(plan_id) or device_id != OWNER_VPS_ID
+            or (operation, target) != SCOPE):
         return {"error": "Read-only scope refused"}
     now = int(time.time()) if now is None else now
     if type(now) is not int or now < 0:
