@@ -334,8 +334,9 @@ def claim(device_id, secret, instance_id):
             db.execute("ROLLBACK")
             return None
         # Root terminal access still requires a live WebAuthn lease.
-        # The separate, fixed-schema docker_task broker is the ONLY exception:
-        # read-only inspection or an exact, one-time owner-approved action.
+        # Only fixed-schema READ-ONLY docker_query jobs bypass the root
+        # terminal lease. docker_mutate additionally needs an active WebAuthn
+        # root lease, validated again on claim.
         broker_only = False
         if agent[1] == "root":
             from root_sessions import enabled_device, valid as valid_root
@@ -349,7 +350,7 @@ def claim(device_id, secret, instance_id):
         if broker_only:
             row = db.execute("""SELECT job_id,action,payload FROM nexo_terminal_jobs
                 WHERE device_id=? AND instance_id=? AND state='queued'
-                  AND action='docker_task'
+                  AND action='docker_query'
                 ORDER BY created,job_id LIMIT 1""",
                 (device_id,instance_id)).fetchone()
         else:
