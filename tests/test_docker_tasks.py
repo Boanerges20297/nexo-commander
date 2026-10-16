@@ -1,5 +1,5 @@
 """Security regression tests for owner-approved Docker broker (no Docker daemon needed)."""
-import os
+from contextlib import closing
 from pathlib import Path
 import sys
 import tempfile
@@ -111,7 +111,7 @@ class GatewayBrokerTests(unittest.TestCase):
         ):
             out = docker_tasks.operation(kind, target, network)
             self.assertIn("error", out)
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             terminal_jobs.init(db)
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
@@ -121,7 +121,7 @@ class GatewayBrokerTests(unittest.TestCase):
                                      "bta-license-internal")
         self.assertEqual(req["status"], "approval_required", req)
         self.assertNotIn("job_id", req)
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM nexo_terminal_jobs").fetchone()[0], 0)
         with patch.object(docker_tasks, "_queue", return_value={"ok": True}) as submit:
@@ -132,7 +132,7 @@ class GatewayBrokerTests(unittest.TestCase):
             payload = docker_tasks._checked(
                 "network.connect", "bta-license-admin", "bta-license-internal")
             task = docker_tasks._task_id(self.device, self.instance, payload)
-            with device_registry.connection() as db:
+            with closing(device_registry.connection()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 task_approvals.issue(db, owner_verified=True,
                     device_id=self.device, task_id=task,
@@ -147,7 +147,7 @@ class GatewayBrokerTests(unittest.TestCase):
     def test_root_authorization_status_is_read_only(self):
         state = docker_tasks.root_authorization_status()
         self.assertEqual(state["state"], "passkey_required")
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             root_sessions.init(db)
             self.assertEqual(db.execute(
                 "SELECT count(*) FROM nexo_root_requests").fetchone()[0], 0)
@@ -158,7 +158,7 @@ class GatewayBrokerTests(unittest.TestCase):
 
     def test_only_broker_job_claimable_without_root_shell_lease(self):
         now = int(time.time())
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             terminal_jobs.init(db)
             db.execute("""INSERT INTO nexo_terminal_jobs
                 (job_id,device_id,instance_id,action,payload,state,created)
@@ -183,7 +183,7 @@ class GatewayBrokerTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(received[0]["action"], "docker_task")
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             row = db.execute("""SELECT state FROM nexo_terminal_jobs
                                 WHERE action='start'""").fetchone()
             self.assertEqual(row[0], "queued")
