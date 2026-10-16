@@ -261,6 +261,42 @@ def get_terminal_audit(limit: int = 30) -> dict[str, object]:
 
 
 @mcp.tool()
+async def docker_diagnostics(kind: str = "containers", target: str = "") -> dict[str, object]:
+    """Read-only Docker inventory, container health, network members or bounded redacted logs.
+
+    Uses a constrained root-agent broker; never opens a privileged terminal.
+    kind: containers | container | network | logs
+    """
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from docker_tasks import query
+    return await asyncio.to_thread(query, kind, target)
+
+
+@mcp.tool()
+async def request_docker_operation(kind: str, target: str,
+                                   network: str = "") -> dict[str, object]:
+    """Request an exact one-use OWNER decision for Docker start, restart or network connect.
+
+    The first call NEVER executes. Approve at the owner website, then call again
+    with the identical kind, target and network. No delete/stop/compose or shell.
+    """
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from docker_tasks import operation
+    return await asyncio.to_thread(operation, kind, target, network)
+
+
+@mcp.tool()
+def root_authorization_status() -> dict[str, object]:
+    """Read root passkey status without opening a root shell or creating a request."""
+    if MODE != "oauth":
+        return {"error": "Owner authentication required"}
+    from docker_tasks import root_authorization_status as status
+    return status()
+
+
+@mcp.tool()
 def prepare_admin_plan(device_id: str, task_id: str, operation: str,
                        target: str, description: str) -> dict[str, object]:
     """Preview a narrowly-scoped Linux Docker/service/Git operation.
