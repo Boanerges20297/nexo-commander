@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="${NEXO_ROOT:-/opt/nexo-commander}"
+AGENT_SERVICE="nexo-linux-agent.service"
+REMOTE_SERVICE="nexo-remote.service"
+REMOTE_SCRIPT="$ROOT/scripts/nexo_remote_agent.py"
+REMOTE_LOG="/var/lib/nexo/remote.log"
+
+die() { printf 'NEXO: %s\n' "$*" >&2; exit 1; }
+
+help_main() {
+  cat <<'EOF'
+NEXO Commander - comandos
+
+nexo help [remote]             mostra esta ajuda
+nexo status                    estado geral dos agentes
+nexo doctor                    diagnostico rapido
+nexo logs                      log do agente principal
+nexo audit                     abre/mostra a auditoria central
+nexo remote <comando>          controla o terminal remoto residente
+nexo update                    orientacao do fluxo de atualizacao
+
+Aliases: nexo -help | nexo --help | nexo /? | nexo commands
+Detalhes: nexo help remote
+EOF
+}
+
+help_remote() {
+  cat <<'EOF'
+NEXO Remote - agente residente de terminal
+
+nexo remote status             mostra servico, usuario e log
+nexo remote start              inicia o servico
+nexo remote stop               para o servico
+nexo remote restart            reinicia o servico
+nexo remote logs               ultimas 50 linhas do log
+nexo remote console            executa em primeiro plano para diagnostico
+nexo remote install            instala a unidade systemd preparada pelo projeto
+nexo remote uninstall          desabilita e remove a unidade instalada
+
+O shell herda a identidade do processo NEXO Remote.
+Comandos criticos sao retidos no Gateway para aprovacao e auditoria.
+EOF
+}
+
+service_active() { systemctl is-active "$1" 2>/dev/null || true; }
+
+show_status() {
+  printf 'Agente:  %s\n' "$(service_active "$AGENT_SERVICE")"
+  printf 'Remote:  %s\n' "$(service_active "$REMOTE_SERVICE")"
+  if systemctl show "$REMOTE_SERVICE" -p User --value >/dev/null 2>&1; then
+    printf 'Usuario: %s\n' "$(systemctl show "$REMOTE_SERVICE" -p User --value)"
+  fi
+  printf 'Log:     %s\n' "$REMOTE_LOG"
+}
+
+remote_install() {
+  [[ -f "$ROOT/systemd/nexo-remote.service" ]] || die "unidade systemd ausente"
+  [[ "$(id -u)" -eq 0 ]] || die "instalacao systemd requer sessao administrativa"
+  install -m 0644 "$ROOT/systemd/nexo-remote.service" /etc/systemd/system/nexo-remote.service
+  systemctl daemon-reload
+  systemctl enable --now "$REMOTE_SERVICE"
+  printf 'NEXO Remote instalado e iniciado.\n'
+}
+
+remote_uninstall() {
+  [[ "$(id -u)" -eq 0 ]] || die "remocao systemd requer sessao administrativa"
+  systemctl disable --now "$REMOTE_SERVICE" 2>/dev/null || true
+  rm -f /etc/systemd/system/nexo-remote.service
+  systemctl daemon-reload
+  printf 'NEXO Remote removido; codigo e agente principal preservados.\n'
+}
+
+remote_console() {
+  [[ -f "$REMOTE_SCRIPT" ]] || die "agente remoto ausente"
+  if [[ "$(service_active "$REMOTE_SERVICE")" == "active" ]]; then
+    die "servico Remote ja esta ativo; pare-o antes do modo console"
+  fi
+  exec python3 "$REMOTE_SCRIPT" --endpoint http://172.16.4.21:8001
+}
+
+remote_command() {
+  case "${1:-help}" in
+    help|-help|--help|/\?) help_remote ;;
+    status) show_status ;;
+    start) systemctl start "$REMOTE_SERVICE" ;;
+    stop) systemctl stop "$REMOTE_SERVICE" ;;
+    restart) systemctl restart "$REMOTE_SERVICE" ;;
+    logs)
+      if [[ -f "$REMOTE_LOG" ]]; then tail -n 50 "$REMOTE_LOG"
+      else journalctl -u "$REMOTE_SERVICE" -n 50 --no-pager; fi ;;
+    console) remote_console ;;
+    install) remote_install ;;
+    uninstall) remote_uninstall ;;
+    *) die "comando remote desconhecido; use: nexo help remote" ;;
+  esac
+}
+
+case "${1:-help}" in
+  help)
+    shift || true
+    [[ "${1:-}" == "remote" ]] && help_remote || help_main
+    ;;
+  -help|--help|/\?|commands) help_main ;;
+  status) show_status ;;
+  doctor)
+    show_status
+    printf '%s\n' '--- agent journal ---'
+    journalctl -u "$AGENT_SERVICE" -n 10 --no-pager 2>/dev/null || true
+    printf '%s\n' '--- remote log ---'
+    [[ -f "$REMOTE_LOG" ]] && tail -n 10 "$REMOTE_LOG" || true
+    ;;
+  logs) journalctl -u "$AGENT_SERVICE" -n 30 --no-pager ;;
+  audit)
+    url='https://nexo.neuro-diagnosis.tech/approve/audit'
+    if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then xdg-open "$url" >/dev/null 2>&1 || true; fi
+    printf '%s\n' "$url"
+    ;;
+  remote)
+    shift || true
+    remote_command "${1:-help}"
+    ;;
+  update)
+    printf 'Use o pipeline/release canonico do NEXO; este comando nao altera Git automaticamente.\n'
+    ;;
+  *) die "comando desconhecido; use: nexo help" ;;
+esac

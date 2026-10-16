@@ -1,0 +1,10 @@
+# NEXO 0.8 Remote terminal transport.
+# Must be applied to both public MCP Gateway and private Agent Hub.
+# Ordinary shell input is audited; critical input is held for owner approval.
+services:
+  gateway:
+    environment:
+      NEXO_REMOTE_TERMINAL_ENABLED: "yes"
+  agenthub:
+    environment:
+      NEXO_REMOTE_TERMINAL_ENABLED: "yes"

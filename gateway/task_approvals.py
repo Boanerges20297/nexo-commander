@@ -10,7 +10,7 @@ import sqlite3
 import time
 
 READ_ONLY = frozenset({"list_dir", "read_text", "search_files"})
-MUTATING = frozenset({"write_text", "patch_text", "run_process"})
+MUTATING = frozenset({"write_text", "patch_text", "run_process", "terminal_critical"})
 DESTRUCTIVE = frozenset({"delete", "remove_volume", "drop_database", "firewall_change", "reboot"})
 
 def init(db):
@@ -74,6 +74,19 @@ def revoke(db, token):
     digest = hashlib.sha256(token.encode()).hexdigest()
     return db.execute("UPDATE nexo_approvals SET revoked=1 WHERE token_hash=?",
                       (digest,)).rowcount
+
+
+def exact_task_approved(db, *, device_id, task_id, operation):
+    """Check one exact owner-issued task without exposing its bearer token."""
+    if operation not in MUTATING:
+        return False
+    init(db)
+    rows=db.execute("""SELECT operations FROM nexo_approvals
+                       WHERE device_id=? AND task_id=? AND revoked=0
+                         AND consumed=0 AND destructive=0 AND expires_at>?""",
+                    (device_id,task_id,int(time.time()))).fetchall()
+    return any(operation in ops.split(",") for (ops,) in rows)
+
 
 def active_task(db, *, device_id, operation):
     """Resolve one unique owner-issued active grant without exposing its token.

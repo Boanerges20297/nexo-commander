@@ -13,6 +13,8 @@ sys.path.insert(0,str(HERE/"gateway"))
 import device_registry
 import approval_portal as portal
 from task_approvals import active_task
+import terminal_audit
+import terminal_policy
 
 class FakeMCP:
     def __init__(self): self.routes={}
@@ -285,6 +287,23 @@ class OwnerPortalTests(unittest.TestCase):
                     data={"action":"approve","csrf":"anything"})
             self.assertEqual((await self.post(cross)).status_code,403)
         asyncio.run(verify())
+
+    def test_audit_page_includes_remote_terminal_chain_and_escaped_preview(self):
+        command="git status && echo <unsafe>\n"
+        item=terminal_policy.classify(command)
+        with portal._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            terminal_audit.append(
+                db,event="queued",device_id=self.device,
+                instance_id="instance",session_id="session",
+                risk=item["risk"],command_sha256=item["command_sha256"],
+                command_redacted=item["redacted"])
+            db.execute("COMMIT")
+            page=portal.owner_audit_page(db)
+        self.assertIn("NEXO Remote",page)
+        self.assertIn("Integridade da cadeia do terminal: verificada",page)
+        self.assertIn("&lt;unsafe&gt;",page)
+        self.assertNotIn("<unsafe>",page)
 
 if __name__=="__main__":
     unittest.main()

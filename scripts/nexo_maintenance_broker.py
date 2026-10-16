@@ -9,7 +9,6 @@ from pathlib import Path
 
 from nexo_owner_proof import (PINNED_KEY, challenge_for, encode64,
                               decode64, verify_assertion)
-import nexo_readonly_exec as readonly_exec
 import nexo_plan_origin as plan_origin
 
 SOCKET=Path("/run/nexo-maintenance/maintenance.sock")
@@ -248,35 +247,6 @@ def handle(conn,expected_uid,db):
             except Exception:
                 return {"error":"Gateway plan origin could not be verified",
                         "origin_verified":False,"executable":False}
-        # Fail closed even if an operator sets the experimental flag:
-        # the independent Gateway-signed plan check is not yet wired here.
-        # No execution RPC is reachable through this production-facing socket.
-        if request["action"] in ("readonly_prepare","readonly_complete"):
-            if os.environ.get("NEXO_READONLY_EXEC_ENABLED")!="yes":
-                return {"error":"Read-only execution is disabled",
-                        "executed":False}
-            if request["action"]=="readonly_prepare" and set(request)=={
-                    "action","envelope"}:
-                envelope=request["envelope"]
-                if not isinstance(envelope,dict):
-                    return {"error":"Invalid signed plan","executed":False}
-                claims=envelope.get("claims")
-                if not isinstance(claims,dict):
-                    return {"error":"Invalid signed claims","executed":False}
-                return readonly_exec.prepare(
-                    db,plan_id=claims.get("plan_id"),
-                    device_id=claims.get("device_id"),
-                    operation=claims.get("operation"),
-                    target=claims.get("target"),
-                    origin_envelope=envelope,
-                    trusted_plan_key=GATEWAY_ORIGIN_PUBLIC_KEY)
-            if request["action"]=="readonly_complete" and set(request)=={
-                    "action","challenge_id","response","envelope"}:
-                return readonly_exec.complete(
-                    db,request["challenge_id"],request["response"],
-                    origin_envelope=request["envelope"],
-                    trusted_plan_key=GATEWAY_ORIGIN_PUBLIC_KEY)
-            return {"error":"Invalid read-only protocol message","executed":False}
         return {"error":"No authorization or execution method exists"}
     except (OSError,ValueError,UnicodeError,sqlite3.Error,socket.timeout) as exc:
         return {"error":"Maintenance broker refused: "+type(exc).__name__}

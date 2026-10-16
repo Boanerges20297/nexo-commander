@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-VERSION = "0.7.4"
+VERSION = "0.8.0"
 MODE = os.environ.get("NEXO_MODE", "")
 if MODE not in ("local-only", "oauth"):
     raise RuntimeError("NEXO_MODE must be explicitly local-only or oauth")
@@ -119,6 +119,73 @@ async def run_process(argv: list[str], workdir: str = "", timeout_seconds: int =
 
 
 @mcp.tool()
+def remote_terminal_status() -> dict[str, object]:
+    """List resident NEXO Remote agents currently connected.
+
+    The reported OS user is the identity inherited by the resident agent.
+    No online Remote agent means no remote shell access.
+    """
+    from terminal_jobs import agents
+    return agents()
+
+
+@mcp.tool()
+async def start_terminal(device_id: str = "") -> dict[str, object]:
+    """Start one persistent shell inside an already-running NEXO Remote agent.
+
+    NEXO does not elevate privileges. The shell inherits the OS identity of
+    the resident agent process on that machine.
+    """
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(queue_and_wait, "start", device_id)
+
+
+@mcp.tool()
+async def read_terminal(session_id: str, device_id: str = "") -> dict[str, object]:
+    """Read new stdout/stderr from one persistent remote terminal session."""
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait, "read", device_id, session_id=session_id)
+
+
+@mcp.tool()
+async def send_terminal_input(session_id: str, data: str,
+                              device_id: str = "") -> dict[str, object]:
+    """Write raw input to a persistent remote terminal session."""
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait, "input", device_id, session_id=session_id, data=data)
+
+
+@mcp.tool()
+async def resize_terminal(session_id: str, rows: int, cols: int,
+                          device_id: str = "") -> dict[str, object]:
+    """Resize a persistent terminal when the local platform supports PTY resize."""
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait, "resize", device_id, session_id=session_id,
+        rows=rows, cols=cols)
+
+
+@mcp.tool()
+async def interrupt_terminal(session_id: str,
+                             device_id: str = "") -> dict[str, object]:
+    """Send an interrupt to one persistent remote terminal."""
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait, "interrupt", device_id, session_id=session_id)
+
+
+@mcp.tool()
+async def close_terminal(session_id: str,
+                         device_id: str = "") -> dict[str, object]:
+    """Close one persistent remote terminal session."""
+    from terminal_jobs import queue_and_wait
+    return await asyncio.to_thread(
+        queue_and_wait, "close", device_id, session_id=session_id)
+
+
+@mcp.tool()
 def request_task_approval(device_id: str, task_id: str, description: str,
                           operations: list[str], valid_minutes: int = 15) -> dict[str, object]:
     """Request a human decision at the owner-only approval website.
@@ -176,6 +243,21 @@ def get_command_audit(limit: int = 20) -> dict[str, object]:
     from command_audit import recent, verify
     with closing(connection()) as db:
         return {"integrity":verify(db), "events":recent(db,limit=limit)}
+
+
+@mcp.tool()
+def get_terminal_audit(limit: int = 30) -> dict[str, object]:
+    """Read the redacted, hash-linked NEXO Remote terminal audit trail."""
+    if MODE != "oauth":
+        return {"error":"Owner authentication required"}
+    from contextlib import closing
+    from device_registry import connection
+    from terminal_audit import recent, verify
+    try:
+        with closing(connection()) as db:
+            return {"integrity":verify(db),"events":recent(db,limit=limit)}
+    except ValueError as exc:
+        return {"error":str(exc)}
 
 
 @mcp.tool()

@@ -89,17 +89,28 @@ def queue_request(*, device_id, task_id, description, operations, valid_minutes=
         device_id = str(uuid.UUID(device_id))
     except (ValueError, TypeError):
         return {"error": "Invalid device"}
+    terminal_request=set(operations)=={"terminal_critical"}
     with closing(_db()) as db:
         init(db)
         db.execute("BEGIN IMMEDIATE")
         exists = db.execute("SELECT revoked,platform FROM devices WHERE device_id=?", (device_id,)).fetchone()
         now = int(time.time())
+        duplicate=db.execute("""SELECT request_id,status FROM nexo_portal_requests
+            WHERE device_id=? AND task_id=? AND expires>? AND status IN ('pending','approved')
+            ORDER BY created DESC LIMIT 1""",(device_id,task_id,now)).fetchone()
+        if duplicate:
+            db.execute("ROLLBACK")
+            return {"request_id":duplicate[0],"status":duplicate[1],
+                    "owner_url":BASE+"/approve"}
         outstanding = db.execute("""SELECT COUNT(*) FROM nexo_portal_requests
             WHERE device_id=? AND status='pending' AND expires>?""",
             (device_id, now)).fetchone()[0]
-        if not exists or exists[0] or str(exists[1]).casefold()!="linux" or outstanding >= 6:
+        platform=str(exists[1]).casefold() if exists else ""
+        if (not exists or exists[0] or outstanding >= 6
+                or (not terminal_request and platform!="linux")
+                or (terminal_request and platform not in ("linux","windows"))):
             db.execute("ROLLBACK")
-            return {"error": "Owner web approval is available only for Linux devices"}
+            return {"error": "Owner web approval unavailable for this device or scope"}
         request_id = str(uuid.uuid4())
         db.execute("""INSERT INTO nexo_portal_requests
             (request_id,device_id,task_id,description,operations,valid_minutes,created,expires)
@@ -327,9 +338,12 @@ def owner_dashboard(db,csrf):
 
 def owner_audit_page(db):
     from command_audit import recent, verify
+    from terminal_audit import recent as terminal_recent, verify as terminal_verify
     status=verify(db)
+    remote_status=terminal_verify(db)
     pieces=["<p><a class='button' href='/approve'>Voltar ao painel</a></p>",
-            "<h2>Auditoria de comandos</h2>",
+            "<h2>Auditoria de comandos · NEXO</h2>",
+            "<h3>Comandos legados / jobs</h3>",
             "<p>Eventos registrados: "+str(status["events"])+"</p>"]
     if status["ok"]:
         pieces.append("<p>Integridade da cadeia SHA-256: verificada.</p>")
@@ -339,12 +353,32 @@ def owner_audit_page(db):
     pieces.append("<p class='muted'>Registros sem argumentos nem saída. "
                   "Esta cadeia detecta alterações acidentais, mas não substitui "
                   "uma cópia externa auditável.</p>")
-    for event in recent(db,limit=30):
+    for event in recent(db,limit=20):
         pieces.append("<article><strong>"+_short(event["event"])+"</strong>"
                       "<p>Tarefa: "+_short(event["task_id"])+"</p>"
                       "<p>Máquina: "+_short(event["device_id"])+"</p>"
                       "<p>Data UTC (Unix): "+_short(event["occurred_at"])+"</p>"
                       "<p>Requisição: "+_short(event["request_id"])+"</p>"
+                      "<small>SHA-256 do evento: "+_short(event["event_hash"])+"</small>"
+                      "</article>")
+
+    pieces.append("<h3>NEXO Remote · terminal</h3>"
+                  "<p>Eventos registrados: "+str(remote_status["events"])+"</p>")
+    if remote_status["ok"]:
+        pieces.append("<p>Integridade da cadeia do terminal: verificada.</p>")
+    else:
+        pieces.append("<p><strong>ALERTA: auditoria do terminal inconsistente no evento "
+                      +_short(remote_status["bad_event_id"])+"</strong></p>")
+    pieces.append("<p class='muted'>O comando exato e representado por SHA-256. "
+                  "A pre-visualizacao abaixo e limitada e mascara padroes comuns "
+                  "de credenciais.</p>")
+    for event in terminal_recent(db,limit=30):
+        pieces.append("<article><strong>"+_short(event["event"])+"</strong>"
+                      "<p>Risco: "+_short(event["risk"])+"</p>"
+                      "<p>Comando: <code>"+_short(event["command"])+"</code></p>"
+                      "<p>Máquina: "+_short(event["device_id"])+"</p>"
+                      "<p>Data UTC (Unix): "+_short(event["occurred_at"])+"</p>"
+                      "<small>SHA-256 do comando: "+_short(event["command_sha256"])+"</small><br>"
                       "<small>SHA-256 do evento: "+_short(event["event_hash"])+"</small>"
                       "</article>")
     return _layout("".join(pieces))

@@ -1,6 +1,8 @@
-"""Private agent control-plane: VPN-only enrollment, heartbeat and scoped file jobs.
+"""Private VPN-only control-plane for NEXO agents.
 
-No shell execution, arbitrary filesystem access, or public control endpoints.
+It carries enrollment, heartbeat, scoped legacy jobs and the opt-in NEXO Remote
+terminal transport. Remote terminal routes are available only when
+NEXO_REMOTE_TERMINAL_ENABLED=yes and remain private to the agent network.
 MUST NOT be published through Traefik or bound on the public host.
 """
 import os
@@ -13,6 +15,7 @@ from starlette.routing import Route
 from device_registry import enroll_once, heartbeat
 from file_jobs import claim, complete
 from file_jobs import claim as claim_files, complete as complete_files
+import terminal_jobs
 
 OWNER_VPN_GATEWAY = os.environ.get("NEXO_WG_PROXY_SOURCE", "172.16.4.2")
 ALLOW_FIRST_ENROLL = os.environ.get("NEXO_ALLOW_FIRST_ENROLL", "") == "yes"
@@ -23,7 +26,7 @@ def _inside_vpn(request: Request) -> bool:
 async def health(request: Request):
     if not _inside_vpn(request) and request.client.host != "127.0.0.1":
         return JSONResponse({"error":"private network only"}, status_code=403)
-    return JSONResponse({"status":"ok","service":"nexo-agent-hub","version":"0.2.0"})
+    return JSONResponse({"status":"ok","service":"nexo-agent-hub","version":"0.8.0"})
 
 async def enroll(request: Request):
     if not _inside_vpn(request) or not ALLOW_FIRST_ENROLL:
@@ -129,6 +132,77 @@ async def complete_file_job(request: Request):
         return JSONResponse({"error":"not accepted"},status_code=404)
     return JSONResponse({"accepted":True})
 
+async def remote_heartbeat(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    data=await request.body()
+    if len(data)>4000:
+        return JSONResponse({"error":"payload too large"},status_code=413)
+    try:
+        import json
+        body=json.loads(data)
+        device_id=str(uuid.UUID(str(body["device_id"])))
+        instance_id=str(uuid.UUID(str(body["instance_id"])))
+        launcher_user=str(body["launcher_user"])
+        platform=str(body["platform"])
+        shell=str(body["shell"])
+        pid=body["pid"]
+    except (KeyError,ValueError,TypeError,AttributeError):
+        return JSONResponse({"error":"invalid remote heartbeat"},status_code=400)
+    ok=terminal_jobs.heartbeat(
+        device_id,auth[7:],instance_id=instance_id,
+        launcher_user=launcher_user,platform=platform,shell=shell,pid=pid)
+    if not ok:
+        return JSONResponse({"error":"remote terminal disabled or unauthorized"},
+                            status_code=403)
+    return JSONResponse({"ok":True})
+
+
+async def next_remote_job(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    try:
+        device_id=str(uuid.UUID(request.query_params.get("device_id","")))
+        instance_id=str(uuid.UUID(request.query_params.get("instance_id","")))
+    except (ValueError,TypeError,AttributeError):
+        return JSONResponse({"error":"invalid remote identity"},status_code=400)
+    job=terminal_jobs.claim(device_id,auth[7:],instance_id)
+    if job is None:
+        return JSONResponse({"error":"unauthorized or stale remote agent"},
+                            status_code=401)
+    return JSONResponse({"job":job or None})
+
+
+async def complete_remote_job(request: Request):
+    if not (_inside_vpn(request) or (request.client and request.client.host == "172.16.4.1")):
+        return JSONResponse({"error":"private network only"},status_code=403)
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer ") or not re.fullmatch(r"[0-9a-f]{64}",auth[7:]):
+        return JSONResponse({"error":"authentication required"},status_code=401)
+    data=await request.body()
+    if len(data)>70000:
+        return JSONResponse({"error":"result too large"},status_code=413)
+    try:
+        import json
+        body=json.loads(data)
+        device_id=str(uuid.UUID(str(body["device_id"])))
+        instance_id=str(uuid.UUID(str(body["instance_id"])))
+        job_id=str(uuid.UUID(str(body["job_id"])))
+        result=body["result"]
+    except (KeyError,ValueError,TypeError,AttributeError):
+        return JSONResponse({"error":"invalid remote completion"},status_code=400)
+    if not terminal_jobs.complete(
+            device_id,auth[7:],instance_id,job_id,result):
+        return JSONResponse({"error":"remote result rejected"},status_code=404)
+    return JSONResponse({"accepted":True})
+
+
 app=Starlette(routes=[
     Route("/v1/health",health,methods=["GET"]),
     Route("/v1/files/next",next_file_job,methods=["GET"]),
@@ -137,4 +211,7 @@ app=Starlette(routes=[
     Route("/v1/heartbeat",pulse,methods=["POST"]),
     Route("/v1/jobs/next",next_readonly_job,methods=["GET"]),
     Route("/v1/jobs/result",complete_readonly_job,methods=["POST"]),
+    Route("/v1/remote/heartbeat",remote_heartbeat,methods=["POST"]),
+    Route("/v1/remote/next",next_remote_job,methods=["GET"]),
+    Route("/v1/remote/result",complete_remote_job,methods=["POST"]),
 ])

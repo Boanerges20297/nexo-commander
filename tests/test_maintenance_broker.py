@@ -31,7 +31,7 @@ class MaintenanceProtocolTests(unittest.TestCase):
         self.db=sqlite3.connect(str(Path(self.temp.name)/"broker.sqlite3"),
                                 isolation_level=None)
         broker.init(self.db)
-        self.device=broker.readonly_exec.OWNER_VPS_ID
+        self.device=broker.plan_origin.OWNER_VPS_ID
         self.plan=str(uuid.uuid4())
 
     def tearDown(self):
@@ -179,19 +179,11 @@ class MaintenanceProtocolTests(unittest.TestCase):
         envelope={"claims":claims,
                   "signature":b64(key.sign(broker.plan_origin.canonical(claims)))}
         request={"action":"verify_plan_origin","envelope":envelope}
-        with patch.object(broker,"GATEWAY_ORIGIN_PUBLIC_KEY",pub), patch.dict(
-                "os.environ",{"NEXO_READONLY_EXEC_ENABLED":"yes"}):
+        with patch.object(broker,"GATEWAY_ORIGIN_PUBLIC_KEY",pub):
             valid=self._request(json.dumps(request).encode())
             self.assertTrue(valid["origin_verified"])
             self.assertIs(valid["executable"],False)
             self.assertEqual(valid["manifest_sha256"],claims["plan_manifest_sha256"])
-            # Origin proof never enables the separately disabled execution RPC.
-            refused=self._request(json.dumps({
-                "action":"readonly_prepare","plan_id":self.plan,
-                "device_id":self.device,"operation":"git.status",
-                "target":"nexo-commander"}).encode())
-            self.assertIs(refused["executed"],False)
-            self.assertIn("error",refused)
             forged=dict(request,envelope={"claims":dict(claims,operation="git.fetch"),
                                           "signature":envelope["signature"]})
             self.assertIn("error",self._request(json.dumps(forged).encode()))
@@ -201,43 +193,10 @@ class MaintenanceProtocolTests(unittest.TestCase):
             pub.chmod(0o644)
             self.assertIn("error",self._request(json.dumps(request).encode()))
             pub.chmod(0o600)
-        self.assertFalse(self.db.execute("SELECT name FROM sqlite_master "
-            "WHERE name='nexo_readonly_exec'").fetchone())
-
-    def test_readonly_rpc_default_disabled(self):
-        request={"action":"readonly_prepare","plan_id":self.plan,
-                 "device_id":self.device,"operation":"git.status",
-                 "target":"nexo-commander"}
-        with patch.dict("os.environ",{"NEXO_READONLY_EXEC_ENABLED":"no"}):
-            self.assertIn("error",self._request(json.dumps(request).encode()))
-            self.assertIn("error",self._request(json.dumps({
-                "action":"readonly_complete","challenge_id":str(uuid.uuid4()),
-                "response":{"id":"forged"}}).encode()))
-        self.assertIn("error",self._request(json.dumps({
-            "action":"execute","plan_id":self.plan,"owner_approved":True}).encode()))
-
-    def test_readonly_rpc_flag_cannot_bypass_missing_signed_plan_binding(self):
-        with patch.dict("os.environ",{"NEXO_READONLY_EXEC_ENABLED":"yes"}):
-            with patch.object(broker.readonly_exec,"prepare") as prep, patch.object(
-                    broker.readonly_exec,"complete") as complete, patch.object(
-                    broker.readonly_exec,"run_git_status") as runner:
-                for payload in (
-                    {"action":"readonly_prepare","plan_id":self.plan,
-                     "device_id":self.device,"operation":"git.status",
-                     "target":"nexo-commander"},
-                    {"action":"readonly_complete","challenge_id":str(uuid.uuid4()),
-                     "response":{"id":"signed-but-untrusted"}}):
-                    result=self._request(json.dumps(payload).encode())
-                    self.assertEqual(result["error"],
-                                     "Invalid read-only protocol message")
-                    self.assertIs(result["executed"],False)
-                prep.assert_not_called()
-                complete.assert_not_called()
-                runner.assert_not_called()
-            self.assertEqual(self.db.execute(
-                "SELECT count(*) FROM sqlite_master "
-                "WHERE type='table' AND name='nexo_readonly_exec'"
-                ).fetchone()[0],0)
+        # Origin verification remains proof-only; no execution state is created.
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM nexo_maintenance_challenge").fetchone()[0],
+            0)
 
 
 

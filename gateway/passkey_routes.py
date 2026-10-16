@@ -14,7 +14,6 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 import approval_portal as portal
 import passkey_stepup as security
 import broker_passkey_bridge as broker_bridge
-import readonly_exec_bridge as readonly_bridge
 
 ENABLED = os.environ.get("NEXO_PASSKEY_ENABLED","no").lower()=="yes"
 MAX_BODY = 16500
@@ -31,7 +30,7 @@ def _json(payload,status=200):
     return JSONResponse(payload,status_code=status,headers=headers)
 
 
-def page(db,csrf,session_hash=None):
+def page(db,csrf):
     from admin_plans import recent as recent_plans
     import time
     rows=recent_plans(db,limit=10)
@@ -95,57 +94,25 @@ def page(db,csrf,session_hash=None):
             "WHERE verified_at IS NOT NULL")}
     else:
         confirmed=set()
-    readonly_done=readonly_bridge.completed(db) if readonly_bridge.ENABLED else {}
-    readonly_pending={}
-    if readonly_bridge.ENABLED and session_hash:
-        readonly_bridge.init(db)
-        readonly_pending={p:c for p,c in db.execute(
-            """SELECT plan_id,challenge_id FROM nexo_readonly_web_ceremonies
-            WHERE session_hash=? AND consumed=1 AND completed_at IS NULL
-            AND pending_job_id IS NOT NULL""",(session_hash,))}
     active=[r for r in rows if r[10]>now and r[11]=="preview_only"]
     for index,row in enumerate(active):
         plan_id,task,op,target,description,risk,impact,validation,mhash,created,expires,state,device=row
         if index==1:
             pieces.append('<details style="margin-top:14px">'
                           '<summary>Outros testes ativos ('+str(len(active)-1)+')</summary>')
-        is_readonly=(op,target)==readonly_bridge.SCOPE and readonly_bridge.ENABLED
         done=plan_id in confirmed
         pieces.append('<article><strong>'+html.escape(task)+'</strong>'
                       '<p>Máquina: '+html.escape(device)+'</p>'
-                      '<p>Operação: <code>'+html.escape(op)
-                      +' → '+html.escape(target)+'</code></p>')
-        if is_readonly:
-            pieces.append('<p class="muted">Com sua confirmação biométrica, '
-                          'executará somente <code>git status</code> (leitura). '
-                          'Nenhum arquivo será alterado e nenhum serviço será reiniciado.</p>')
-            if plan_id in readonly_done:
-                pieces.append('<p data-plan-feedback role="status" tabindex="-1" '
-                              'style="color:#b1f2cd;font-weight:700">'
-                              '✓ Consulta somente leitura concluída após validação biométrica.'
-                              '</p>')
-            elif plan_id in readonly_pending:
-                pieces.append('<p data-readonly-pending="'
-                              +html.escape(readonly_pending[plan_id],quote=True)
-                              +'" data-plan-feedback role="status" tabindex="-1">'
-                              'Aguardando confirmação do broker. '
-                              'Nenhuma nova autorização será enviada.</p>')
-            else:
-                pieces.append('<button type="button" data-readonly-plan="'
-                              +html.escape(plan_id,quote=True)+'">'
-                              'Autorizar consulta Git (biometria)</button>'
-                              '<p data-plan-feedback role="status" tabindex="-1" '
-                              'aria-live="polite">Aguardando sua confirmação. '
-                              'Nenhum comando foi executado.</p>')
-        else:
-            pieces.append('<p class="muted">Somente validação de identidade. '
-                          'Nenhuma operação será executada.</p>')
-        if not is_readonly and done:
+                      '<p>Operação de referência: <code>'+html.escape(op)
+                      +' → '+html.escape(target)+'</code></p>'
+                      '<p class="muted">Somente validação de identidade. '
+                      'Nenhuma operação será executada.</p>')
+        if done:
             pieces.append('<p data-plan-feedback role="status" tabindex="-1" '
                           'aria-live="polite" style="color:#b1f2cd;font-weight:700">'
                           '✓ Assinatura confirmada pelo broker. '
                           'Teste concluído; nenhuma operação executada.</p>')
-        elif not is_readonly:
+        else:
             attr='data-broker-plan' if broker_bridge.ENABLED else 'data-passkey-plan'
             label='Validar biometria no broker (teste)' if broker_bridge.ENABLED else 'Confirmar identidade (somente prévia)'
             pieces.append('<button type="button" '+attr+'="'
@@ -177,8 +144,7 @@ def attach(mcp):
             session=portal.get_session(db,request)
             if session is None:
                 return portal.page(portal.owner_login_page())
-            return HTMLResponse(page(db,session[0],
-                portal._hash(request.cookies[portal.SESSION_COOKIE])),headers={
+            return HTMLResponse(page(db,session[0]),headers={
                 **portal.HEADERS,"Content-Security-Policy":PASSKEY_CSP})
 
     @mcp.custom_route("/approve/passkeys/app.js",methods=["GET"])
@@ -238,16 +204,6 @@ def attach(mcp):
                         "action","challenge_id","response"}:
                     result=await broker_bridge.complete(
                         session_hash,obj["challenge_id"],obj["response"])
-                elif action=="begin_readonly" and set(obj)=={"action","plan_id"}:
-                    result=await readonly_bridge.begin(session_hash,obj["plan_id"])
-                elif action=="complete_readonly" and set(obj)=={
-                        "action","challenge_id","response"}:
-                    result=await readonly_bridge.finish(
-                        session_hash,obj["challenge_id"],obj["response"])
-                elif action=="readonly_status" and set(obj)=={
-                        "action","challenge_id"}:
-                    result=readonly_bridge.status(
-                        session_hash,obj["challenge_id"])
                 else:
                     return _json({"error":"Unsupported action"},400)
             except (ValueError,ImportError):

@@ -1,5 +1,30 @@
 # NEXO Commander
 
+## Estado atual — branch NEXO 0.8.0 Remote
+
+A 0.8 adiciona um agente de terminal remoto **residente**. Windows usa uma
+Scheduled Task sob a conta atual e Linux possui unidade systemd. As capacidades
+existentes do agente Windows (arquivos, patch, busca e processos) permanecem.
+
+Comandos de operacao:
+
+```text
+nexo help
+nexo help remote
+nexo status
+nexo audit
+nexo remote install
+nexo remote status
+nexo remote restart
+nexo remote logs
+```
+
+Comandos criticos de terminal sao retidos para aprovacao do proprietario e
+registrados em auditoria hash-linked. Veja
+`docs/NEXO_080_REMOTE_CHECKPOINT.md` para arquitetura, seguranca e deploy.
+
+> As secoes abaixo sao checkpoints historicos e podem descrever versoes antigas.
+
 ## Checkpoint operacional — 14/10/2026
 
 **Versao atual do Gateway: 0.3.0.** Primeiro agente Windows instalado e validado no notebook `Boanerges`.

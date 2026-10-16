@@ -6,8 +6,13 @@ $ErrorActionPreference='Stop'
 $homeDir=Join-Path $env:LOCALAPPDATA 'NEXO'
 $source=Join-Path $homeDir 'source'
 $agent=Join-Path $source 'notebook\nexo_agent.py'
+$remote=Join-Path $source 'scripts\nexo_remote_agent.py'
 $config=Join-Path $homeDir 'agent.json'
 $log=Join-Path $homeDir 'agent.log'
+$remoteLog=Join-Path $homeDir 'remote.log'
+$remoteTask='NEXORemote'
+$remoteEndpoint='http://10.8.0.1:18767'
+$auditUrl='https://nexo.neuro-diagnosis.tech/approve/audit'
 $bin=Join-Path $homeDir 'bin'
 $reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Fail([string]$message) { throw ('NEXO: '+$message) }
@@ -29,6 +34,15 @@ function Running {
     $pattern=[regex]::Escape($agent)
     return @(Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match $pattern -and $_.CommandLine -match '\-\-loop' })
+}
+function RemoteRunning {
+    if (-not (Test-Path $remote)) { return @() }
+    $pattern=[regex]::Escape($remote)
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match $pattern })
+}
+function RemoteTaskInfo {
+    return Get-ScheduledTask -TaskName $remoteTask -ErrorAction SilentlyContinue
 }
 function VpnAvailable {
     $socket=New-Object System.Net.Sockets.TcpClient
@@ -52,7 +66,7 @@ function SetupLauncher {
 function TestCode {
     $python=PythonExe
     if (-not (Test-Path $agent)) { Fail 'Codigo do agente ausente.' }
-    foreach ($pattern in @('test_readonly_security.py','test_project_files.py','test_remote_process.py','test_project_search.py')) {
+    foreach ($pattern in @('test_project_files.py','test_remote_process.py','test_project_search.py','test_terminal_policy.py','test_windows_cli_surface.py')) {
         & $python -m unittest discover -s (Join-Path $source 'tests') -p $pattern
         if ($LASTEXITCODE -ne 0) { Fail ('Testes nao passaram: '+$pattern) }
     }
@@ -121,6 +135,126 @@ function StopAgent {
     if (@(Running).Count) { Fail 'Agente nao encerrou.' }
     Write-Host 'NEXO parado.'
 }
+function InstallRemoteTask {
+    if (-not (Test-Path $remote)) { Fail 'NEXO Remote ausente. Execute nexo update.' }
+    if (-not (Test-Path $config)) { Fail 'Dispositivo ainda nao cadastrado.' }
+    $w=PythonWindow
+    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $args='"'+$remote+'" --service --config "'+$config+'" --endpoint "'+$remoteEndpoint+'" --log-file "'+$remoteLog+'"'
+    $taskAction=New-ScheduledTaskAction -Execute $w -Argument $args -WorkingDirectory $source
+    $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity
+    $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+    $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $remoteTask -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Write-Host ('NEXO Remote instalado como tarefa residente para '+$identity+'.')
+}
+function StartRemoteService {
+    if (-not (RemoteTaskInfo)) { Fail 'Remote nao instalado. Use: nexo remote install' }
+    if (-not (VpnAvailable)) { Write-Warning 'VPN/Gateway inacessivel; o Remote tentara reconectar.' }
+    Start-ScheduledTask -TaskName $remoteTask
+    Start-Sleep -Seconds 2
+    $found=@(RemoteRunning)
+    if (-not $found.Count) { Fail 'Remote nao iniciou. Use: nexo remote logs' }
+    Write-Host ('NEXO Remote ativo, PID '+(($found | Select-Object -ExpandProperty ProcessId) -join ',')+'.')
+}
+function StopRemoteService {
+    $task=RemoteTaskInfo
+    if ($task) { Stop-ScheduledTask -TaskName $remoteTask -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    $found=@(RemoteRunning)
+    foreach ($p in $found) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    Write-Host 'NEXO Remote parado.'
+}
+function RemoveRemoteTask {
+    StopRemoteService
+    if (RemoteTaskInfo) { Unregister-ScheduledTask -TaskName $remoteTask -Confirm:$false }
+    Write-Host 'Tarefa residente NEXO Remote removida. O agente NEXO principal foi mantido.'
+}
+function RemoteStatus {
+    $task=RemoteTaskInfo
+    $found=@(RemoteRunning)
+    if ($task) {
+        Write-Host 'Instalado:    sim'
+        Write-Host ('Tarefa:       '+$task.State)
+        Write-Host ('Usuario:      '+$task.Principal.UserId)
+        Write-Host ('Elevacao:     '+$task.Principal.RunLevel)
+    } else {
+        Write-Host 'Instalado:    nao'
+    }
+    Write-Host ('Processo:     '+$(if ($found.Count) { 'ativo PID '+(($found | Select-Object -ExpandProperty ProcessId) -join ',') } else { 'parado' }))
+    Write-Host ('Log:          '+$remoteLog)
+    Write-Host ('Gateway:      '+$(if (VpnAvailable) { 'acessivel' } else { 'inacessivel agora' }))
+}
+function RemoteConsole {
+    if (-not (Test-Path $remote)) { Fail 'NEXO Remote ausente. Execute nexo update.' }
+    if (-not (Test-Path $config)) { Fail 'Dispositivo ainda nao cadastrado.' }
+    if (@(RemoteRunning).Count) { Fail 'Ja existe NEXO Remote ativo. Pare o servico antes do modo console.' }
+    $python=PythonExe
+    Write-Host 'Modo console de diagnostico. Ctrl+C encerra.'
+    Write-Host 'Este modo herda exatamente as permissoes deste PowerShell.'
+    & $python $remote --config $config --endpoint $remoteEndpoint --log-file $remoteLog
+    if ($LASTEXITCODE -ne 0) { Fail ('NEXO Remote encerrou com codigo '+$LASTEXITCODE) }
+}
+function RemoteLogs {
+    if (Test-Path $remoteLog) { Get-Content $remoteLog -Tail 50 }
+    else { Write-Host ('Sem log em '+$remoteLog) }
+}
+function OpenAudit {
+    Write-Host ('Abrindo auditoria: '+$auditUrl)
+    Start-Process $auditUrl
+}
+function ShowHelp([string]$topic='') {
+    if ($topic -eq 'remote') {
+        Write-Host 'NEXO Remote - agente residente de terminal'
+        Write-Host ''
+        Write-Host 'nexo remote install    instala e inicia no login do Windows'
+        Write-Host 'nexo remote status     mostra tarefa, usuario, processo e Gateway'
+        Write-Host 'nexo remote start      inicia o agente residente'
+        Write-Host 'nexo remote stop       para somente o NEXO Remote'
+        Write-Host 'nexo remote restart    reinicia o agente residente'
+        Write-Host 'nexo remote logs       mostra as ultimas 50 linhas do log'
+        Write-Host 'nexo remote console    modo diagnostico em primeiro plano'
+        Write-Host 'nexo remote uninstall  remove a tarefa residente; preserva o NEXO principal'
+        Write-Host ''
+        Write-Host 'Comandos criticos sao retidos para aprovacao e auditoria antes do envio ao shell.'
+        return
+    }
+    Write-Host 'NEXO Commander - comandos'
+    Write-Host ''
+    Write-Host 'nexo help [remote]                 mostra esta ajuda'
+    Write-Host 'nexo status                        estado geral, VPN, cadastro e Remote'
+    Write-Host 'nexo doctor                        diagnostico rapido + logs'
+    Write-Host 'nexo logs                          log do agente principal'
+    Write-Host 'nexo audit                         abre a auditoria central no navegador'
+    Write-Host 'nexo start|stop|restart            controla o agente principal'
+    Write-Host 'nexo remote <comando>              controla o terminal remoto residente'
+    Write-Host 'nexo control on [minutos]          habilita o fluxo legado de processos'
+    Write-Host 'nexo control off|status            revoga/consulta o fluxo legado'
+    Write-Host 'nexo autostart on|off              auto-inicio do agente principal'
+    Write-Host 'nexo update                        atualiza, testa e reinicia componentes ativos'
+    Write-Host 'nexo restore                       recupera a sessao local existente'
+    Write-Host ''
+    Write-Host 'Aliases de ajuda: nexo -help | nexo --help | nexo /? | nexo commands'
+    Write-Host 'Detalhes do Remote: nexo help remote'
+}
+function RemoteCommand {
+    $sub=if ($ExtraArgs.Count) { $ExtraArgs[0].ToLowerInvariant() } else { 'help' }
+    switch ($sub) {
+        'install' { InstallRemoteTask; StartRemoteService }
+        'start' { StartRemoteService }
+        'stop' { StopRemoteService }
+        'restart' { StopRemoteService; StartRemoteService }
+        'status' { RemoteStatus }
+        'logs' { RemoteLogs }
+        'console' { RemoteConsole }
+        'uninstall' { RemoveRemoteTask }
+        'help' { ShowHelp 'remote' }
+        '-help' { ShowHelp 'remote' }
+        '--help' { ShowHelp 'remote' }
+        '/?' { ShowHelp 'remote' }
+        default { Fail 'Comando remote desconhecido. Use: nexo help remote' }
+    }
+}
 function Status {
     $found=@(Running)
     $running=if ($found.Count) { 'executando' } else { 'parado' }
@@ -138,6 +272,9 @@ function Status {
     Write-Host ('VPN/Gateway:  '+$vpn)
     Write-Host ('Cadastro:     '+$enroll)
     Write-Host ('Auto-inicio:  '+$(if ($auto) { 'sim' } else { 'nao' }))
+    $remoteTaskInfo=RemoteTaskInfo
+    $remoteState=if (@(RemoteRunning).Count) { 'ativo' } elseif ($remoteTaskInfo) { 'instalado/parado' } else { 'nao instalado' }
+    Write-Host ('Remote:       '+$remoteState)
 }
 try {
     switch ($Action.ToLowerInvariant()) {
@@ -153,6 +290,8 @@ try {
             SetupLauncher
             AutoStart $true
             StartAgent
+            InstallRemoteTask
+            StartRemoteService
             Write-Host 'Instalado. Abra novo terminal e use: nexo status'
         }
         'start' { StartAgent }
@@ -167,7 +306,14 @@ try {
         'doctor' { Status; if (Test-Path $log) { Write-Host '--- log ---'; Get-Content $log -Tail 10 } }
         'diagnose' { Status; if (Test-Path $log) { Get-Content $log -Tail 10 } }
         'logs' { if (Test-Path $log) { Get-Content $log -Tail 30 } else { Write-Host 'Sem log.' } }
+        'audit' { OpenAudit }
         'control' { ControlGrant }
+        'remote' { RemoteCommand }
+        'help' { ShowHelp $(if ($ExtraArgs.Count) { $ExtraArgs[0].ToLowerInvariant() } else { '' }) }
+        '-help' { ShowHelp }
+        '--help' { ShowHelp }
+        '/?' { ShowHelp }
+        'commands' { ShowHelp }
         'autostart' {
             if ($ExtraArgs.Count -ne 1 -or $ExtraArgs[0] -notin @('on','off')) { Fail 'Use: nexo autostart on|off' }
             AutoStart ($ExtraArgs[0] -eq 'on')
@@ -181,21 +327,13 @@ try {
             TestCode
             SetupLauncher
             if (@(Running).Count) { StopAgent; StartAgent }
+            if (RemoteTaskInfo) { InstallRemoteTask; StopRemoteService; StartRemoteService }
             Write-Host 'NEXO atualizado e validado.'
         }
         default {
-            Write-Host 'NEXO Commander - Windows'
-            Write-Host 'nexo install   - instala, configura PATH e auto-inicio'
-            Write-Host 'nexo start     - inicia sem duplicar'
-            Write-Host 'nexo stop      - para somente o NEXO'
-            Write-Host 'nexo restart   - reinicia'
-            Write-Host 'nexo restore   - recupera identidade/sessao existente'
-            Write-Host 'nexo status    - processo, VPN e cadastro'
-            Write-Host 'nexo doctor    - diagnostico e log'
-            Write-Host 'nexo logs      - ultimas 30 linhas'
-            Write-Host 'nexo update    - sincroniza Git, testa e reinicia'
-            Write-Host 'nexo autostart on|off'
-            Write-Host 'nexo control on [minutos]|off|status - permissao temporaria para processos remotos'
+            Write-Warning ('Comando desconhecido: '+$Action)
+            ShowHelp
+            exit 2
         }
     }
 } catch { Write-Error $_.Exception.Message; exit 1 }

@@ -1,0 +1,22 @@
+[Unit]
+Description=NEXO Remote resident terminal agent
+After=network-online.target nexo-linux-agent.service
+Wants=network-online.target nexo-linux-agent.service
+
+[Service]
+Type=simple
+User=nexo-agent
+Group=nexo-agent
+WorkingDirectory=/opt/nexo-commander
+LoadCredential=agent.json:/etc/nexo/linux-agent.json
+ExecStart=/usr/bin/python3 -u /opt/nexo-commander/scripts/nexo_remote_agent.py --service --endpoint http://172.16.4.21:8001 --log-file /var/lib/nexo/remote.log
+Restart=on-failure
+RestartSec=3
+StateDirectory=nexo
+StateDirectoryMode=0750
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

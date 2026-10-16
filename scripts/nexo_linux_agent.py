@@ -36,10 +36,7 @@ def handle(job):
     op=job.get('operation')
     # Rootless agent may FORWARD owner signature previews, never execute
     # privileged operations or read the broker's root-only public-key pin.
-    if op in ('broker_prepare','broker_prove','readonly_prepare','readonly_complete'):
-        if op.startswith('readonly_') and os.environ.get(
-                'NEXO_READONLY_EXEC_ENABLED')!='yes':
-            return {'error':'Read-only bridge is disabled'}
+    if op in ('broker_prepare','broker_prove'):
         from nexo_maintenance_client import bridge
         return bridge(job)
     path=scoped(job.get('path',''))
