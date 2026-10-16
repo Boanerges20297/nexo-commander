@@ -76,6 +76,11 @@ def _queue(device, instance, payload, approved_task=""):
                 or row[2] < now - AGENT_STALE_SECONDS):
             db.execute("ROLLBACK")
             return {"error": "Agent changed or went offline"}
+        if approved_task:
+            from root_sessions import valid as valid_root
+            if not valid_root(db, device, instance):
+                db.execute("ROLLBACK")
+                return {"error": "Root passkey lease expired"}
         if approved_task and not exact_task_approved(
                 db, device_id=device, task_id=approved_task,
                 operation="docker_critical"):
@@ -87,10 +92,11 @@ def _queue(device, instance, payload, approved_task=""):
         if count >= 8:
             db.execute("ROLLBACK")
             return {"error": "Root diagnostic queue busy"}
+        action = "docker_mutate" if approved_task else "docker_query"
         db.execute("""INSERT INTO nexo_terminal_jobs
             (job_id,device_id,instance_id,action,payload,state,created)
-            VALUES (?,?,?,'docker_task',?,'queued',?)""",
-            (jid, device, instance, encoded, now))
+            VALUES (?,?,?,?,?,'queued',?)""",
+            (jid, device, instance, action, encoded, now))
         audit_append(db, event="approval_consumed" if approved_task else "queued",
                      device_id=device, instance_id=instance, session_id="docker",
                      risk="critical" if approved_task else "normal",
@@ -134,6 +140,13 @@ def operation(kind, target, network=""):
         device, instance = _root_agent()
     except ValueError as exc:
         return {"error": str(exc)}
+    # Never use a privileged interactive shell to request WebAuthn.
+    # Critical Docker actions require BOTH a current root passkey lease and
+    # a separately approved exact, one-use task.
+    from root_sessions import require as require_passkey
+    gate = require_passkey(device, instance)
+    if gate:
+        return gate
     task = _task_id(device, instance, payload)
     from task_approvals import exact_task_approved
     with closing(connection()) as db:
