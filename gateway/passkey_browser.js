@@ -298,3 +298,46 @@ document.querySelectorAll("[data-broker-plan]").forEach(button => {
     }
   });
 });
+
+document.querySelectorAll("[data-root-request]").forEach(button => {
+  button.addEventListener("click", async () => {
+    const out=feedbackFor(button),old=button.textContent;
+    button.disabled=true;
+    button.textContent="Confirme com sua passkey...";
+    try {
+      if (!navigator.credentials?.get) throw new Error("WebAuthn indisponível");
+      const started=await api({action:"begin_root_session",
+                              request_id:button.dataset.rootRequest});
+      const credential=await navigator.credentials.get({
+        publicKey:assertionOptions(started.options),
+      });
+      if (!credential) throw new Error("Biometria cancelada");
+      const response={
+        id:credential.id,rawId:encode(credential.rawId),type:credential.type,
+        response:{
+          authenticatorData:encode(credential.response.authenticatorData),
+          clientDataJSON:encode(credential.response.clientDataJSON),
+          signature:encode(credential.response.signature),
+          userHandle:encode(credential.response.userHandle),
+        },
+        clientExtensionResults:credential.getClientExtensionResults?.()??{},
+      };
+      const done=await api({action:"complete_root_session",
+            challenge_id:started.challenge_id,response});
+      if (!done.authorized) throw new Error("Acesso não autorizado");
+      report(out,"✓ Sessão root liberada por 15 minutos. Você pode revogar aqui.","success");
+      button.textContent="Root autorizado ✓";
+    } catch(err){
+      report(out,explain(err),"error");
+      button.disabled=false;
+      button.textContent=old;
+    }
+  });
+});
+document.getElementById("revoke-root")?.addEventListener("click",async ()=>{
+  const target=document.getElementById("root-result");
+  try {
+    const r=await api({action:"revoke_root"});
+    report(target,r.revoked?"Acesso root revogado.":"Revogação não confirmada.","success");
+  }catch(err){report(target,explain(err),"error");}
+});

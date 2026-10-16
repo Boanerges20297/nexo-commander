@@ -14,6 +14,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 import approval_portal as portal
 import passkey_stepup as security
 import broker_passkey_bridge as broker_bridge
+import root_sessions
 
 ENABLED = os.environ.get("NEXO_PASSKEY_ENABLED","no").lower()=="yes"
 MAX_BODY = 16500
@@ -128,6 +129,22 @@ def page(db,csrf):
     if not active:
         pieces.append('<p>Nenhum teste ativo. Solicite uma nova tarefa de '
                       'validação para testar a biometria.</p>')
+    requests=root_sessions.pending(db)
+    pieces.append('<h3 id="root-sessions">Sessões administrativas NEXO</h3>')
+    if not requests:
+        pieces.append('<p>Não há sessões root aguardando autorização biométrica.</p>')
+    for req in requests:
+        pieces.append('<article><strong>Solicitação de terminal root</strong>'
+                      '<p>Máquina: bta (VPS) · identidade: root (UID 0)</p>'
+                      '<p>Acesso por 15 minutos, revogável, com auditoria. '
+                      'Operações críticas continuam exigindo confirmação individual.</p>'
+                      '<button type="button" data-root-request="'
+                      +html.escape(req["request_id"],quote=True)
+                      +'">Autorizar sessão root com passkey</button>'
+                      '<p data-plan-feedback role="status" tabindex="-1"></p>'
+                      '</article>')
+    pieces.append('<button type="button" id="revoke-root">Revogar acesso root</button>')
+    pieces.append('<p id="root-result" role="status" tabindex="-1"></p>')
     pieces.append('<p id="passkey-result" role="status" tabindex="-1" '
                   'aria-live="polite" hidden></p>')
     pieces.append('<script src="/approve/passkeys/app.js" defer></script>')
@@ -198,6 +215,16 @@ def attach(mcp):
                         "action","ceremony_id","response"}:
                     result=security.complete_stepup(
                         db,session_hash,obj["ceremony_id"],obj["response"])
+                elif action=="begin_root_session" and set(obj)=={
+                        "action","request_id"}:
+                    result=root_sessions.begin(
+                        db,session_hash,obj["request_id"])
+                elif action=="complete_root_session" and set(obj)=={
+                        "action","challenge_id","response"}:
+                    result=root_sessions.complete(
+                        db,session_hash,obj["challenge_id"],obj["response"])
+                elif action=="revoke_root" and set(obj)=={"action"}:
+                    result=root_sessions.revoke(db,root_sessions.ROOT_DEVICE)
                 elif action=="begin_broker_proof" and set(obj)=={"action","plan_id"}:
                     result=await broker_bridge.begin(session_hash,obj["plan_id"])
                 elif action=="complete_broker_proof" and set(obj)=={

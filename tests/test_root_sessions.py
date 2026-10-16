@@ -1,0 +1,108 @@
+"""Regression tests for explicitly enrolled owner-root Remote lease."""
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+from types import SimpleNamespace
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"gateway"))
+import root_sessions
+import terminal_jobs
+import passkey_stepup
+
+DEVICE=str(uuid.uuid4())
+INSTANCE=str(uuid.uuid4())
+SESSION="a"*64
+
+
+class RootSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.path=Path(self.tmp.name)/"state.db"
+        self.patches=[
+            patch.object(root_sessions,"ROOT_DEVICE",DEVICE),
+            patch.object(root_sessions,"connection",self.connect),
+            patch.object(root_sessions,"rp_config",
+                         lambda:("https://nexo.neuro-diagnosis.tech",
+                                 "nexo.neuro-diagnosis.tech")),
+        ]
+        for p in self.patches:p.start()
+        with self.connect() as db:
+            terminal_jobs.init(db)
+            root_sessions.init(db)
+            passkey_stepup.init(db)
+            db.execute("""INSERT INTO nexo_remote_agents
+            VALUES(?,?,?,?,?,?,?,?)""",(DEVICE,INSTANCE,"root",
+                  "Linux","/bin/sh",1234,int(time.time()),int(time.time())))
+            db.execute("""INSERT INTO nexo_passkey_credentials
+                (credential_id,public_key,sign_count,created)
+                VALUES('owner','test-key',0,?)""",(int(time.time()),))
+
+    def tearDown(self):
+        for p in reversed(self.patches):p.stop()
+        self.tmp.cleanup()
+
+    def connect(self):
+        return sqlite3.connect(self.path,timeout=5,isolation_level=None)
+
+    def test_other_device_never_needs_privileged_grant(self):
+        self.assertIsNone(root_sessions.require(str(uuid.uuid4()),INSTANCE))
+
+    def test_root_requires_explicit_owner_biometric_confirmation(self):
+        req=root_sessions.require(DEVICE,INSTANCE)
+        self.assertEqual(req["status"],"owner_passkey_required")
+        self.assertFalse(self.valid())
+        with self.connect() as db:
+            self.assertEqual(len(root_sessions.pending(db)),1)
+
+    def valid(self):
+        with self.connect() as db:
+            return root_sessions.valid(db,DEVICE,INSTANCE)
+
+    def test_unconfigured_root_agent_fails_closed(self):
+        with patch.object(root_sessions,"ROOT_DEVICE",""), patch.object(
+                terminal_jobs,"ENABLED",True),patch.object(
+                terminal_jobs,"connection",self.connect),patch.object(
+                terminal_jobs,"_pick",lambda device_id="":(DEVICE,INSTANCE)):
+            reply=terminal_jobs.queue_and_wait("start",DEVICE)
+        self.assertIn("bloqueado",reply.get("error",""))
+
+    def test_different_instance_is_not_authorized(self):
+        req=root_sessions.require(DEVICE,str(uuid.uuid4()))
+        self.assertIn("error",req)
+
+    def test_owner_proof_grants_only_this_instance_and_prevents_replay(self):
+        req=root_sessions.require(DEVICE,INSTANCE)
+        with patch.object(root_sessions,"_authentication_options",
+                          lambda **kw:{"challenge":"mock"}):
+            with self.connect() as db:
+                started=root_sessions.begin(db,SESSION,req["request_id"])
+        self.assertIn("challenge_id",started)
+        verified=SimpleNamespace(user_verified=True,
+                                  credential_id=b"owner",new_sign_count=1)
+        with patch.object(root_sessions,"_verify_authentication",
+                          lambda *args,**kw:verified),patch.object(
+                          root_sessions,"_b64",lambda value:"owner"):
+            with self.connect() as db:
+                authorized=root_sessions.complete(
+                    db,SESSION,started["challenge_id"],{"id":"owner"})
+            self.assertTrue(authorized["authorized"])
+            self.assertTrue(self.valid())
+            self.assertIsNone(root_sessions.require(DEVICE,INSTANCE))
+            with self.connect() as db:
+                replay=root_sessions.complete(
+                    db,SESSION,started["challenge_id"],{"id":"owner"})
+            self.assertIn("error",replay)
+        with self.connect() as db:
+            self.assertFalse(root_sessions.valid(db,DEVICE,str(uuid.uuid4())))
+            self.assertTrue(root_sessions.revoke(db,DEVICE)["revoked"])
+        self.assertFalse(self.valid())
+
+
+if __name__=="__main__":
+    unittest.main()

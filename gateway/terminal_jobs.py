@@ -183,6 +183,25 @@ def queue_and_wait(action, device_id="", **kwargs):
     except ValueError as exc:
         return {"error": str(exc)}
 
+    # A root-launched agent is an independent, explicitly enrolled device.
+    # Never forward a start/input without a fresh owner WebAuthn lease.
+    from root_sessions import enabled_device, require as require_root, lease_expiry
+    # A root-launched agent must NEVER fall through as an ordinary device if
+    # the privileged device allowlist is absent or misconfigured.
+    with closing(connection()) as db:
+        agent=db.execute("""SELECT launcher_user FROM nexo_remote_agents
+            WHERE device_id=? AND instance_id=?""",(device,instance)).fetchone()
+    if agent and agent[0]=="root" and not enabled_device(device):
+        return {"error":"Agente root bloqueado: WebAuthn nao configurado"}
+    if enabled_device(device):
+        if action in ("start","input","interrupt","resize"):
+            gate=require_root(device,instance)
+            if gate: return gate
+        if action=="read" and not lease_expiry(device,instance):
+            return {"error":"Autorizacao root expirada; feche a sessao"}
+        if action=="start":
+            payload["expires_at"]=lease_expiry(device,instance)
+
     decision=None
     approval_task=""
     if action=="input":

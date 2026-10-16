@@ -78,11 +78,12 @@ def default_shell():
 
 
 class TerminalSession:
-    def __init__(self, shell=None, rows=30, cols=120):
+    def __init__(self, shell=None, rows=30, cols=120, expires_at=None):
         self.id = str(uuid.uuid4())
         self.shell = shell or default_shell()
         self.created = time.monotonic()
         self.last_used = self.created
+        self.expires_at = expires_at
         self._lock = threading.Lock()
         self._buffer = bytearray()
         self._closed = False
@@ -251,7 +252,8 @@ class SessionManager:
         now = time.monotonic()
         for sid, session in list(self.sessions.items()):
             if (session.proc.poll() is not None and now - session.last_used > 60
-                    or now - session.last_used > SESSION_IDLE_SECONDS):
+                    or now - session.last_used > SESSION_IDLE_SECONDS
+                    or session.expires_at is not None and time.time()>=session.expires_at):
                 session.close()
                 self.sessions.pop(sid, None)
 
@@ -262,7 +264,12 @@ class SessionManager:
         if action == "start":
             if len(self.sessions) >= MAX_SESSIONS:
                 return {"error": "Limite de sessões atingido"}
-            session = TerminalSession()
+            expires_at=job.get("expires_at")
+            if expires_at is not None:
+                if (type(expires_at) is not int or
+                    not time.time()<expires_at<=time.time()+901):
+                    return {"error":"Invalid privileged lease expiry"}
+            session = TerminalSession(expires_at=expires_at)
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
                     "pid": session.proc.pid, "running": True}
@@ -368,6 +375,7 @@ def main():
     next_heartbeat = 0.0
     while True:
         try:
+            manager.cleanup()
             now = time.monotonic()
             if now >= next_heartbeat:
                 response = request_json(args.endpoint, "/v1/remote/heartbeat", secret,
@@ -381,6 +389,8 @@ def main():
                 "device_id": device_id, "instance_id": instance_id})
             response = request_json(
                 args.endpoint, "/v1/remote/next?" + query, secret, method="GET")
+            if response.get("revoke_all"):
+                manager.close_all()
             job = response.get("job")
             if job:
                 try:

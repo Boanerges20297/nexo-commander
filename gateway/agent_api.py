@@ -179,7 +179,18 @@ async def next_remote_job(request: Request):
     if job is None:
         return JSONResponse({"error":"unauthorized or stale remote agent"},
                             status_code=401)
-    return JSONResponse({"job":job or None})
+    import root_sessions
+    expired=False
+    with closing(connection()) as db:
+        registered=db.execute("""SELECT launcher_user
+            FROM nexo_remote_agents WHERE device_id=? AND instance_id=?""",
+            (device_id,instance_id)).fetchone()
+        if registered and registered[0]=="root":
+            expired=(not root_sessions.enabled_device(device_id)
+                    or not root_sessions.valid(db,device_id,instance_id))
+        elif root_sessions.enabled_device(device_id):
+            expired=not root_sessions.valid(db,device_id,instance_id)
+    return JSONResponse({"job":job or None,"revoke_all":expired})
 
 
 async def complete_remote_job(request: Request):
