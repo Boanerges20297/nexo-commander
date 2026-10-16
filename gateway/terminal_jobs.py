@@ -333,19 +333,30 @@ def claim(device_id, secret, instance_id):
         if not agent or now - agent[0] > AGENT_STALE_SECONDS:
             db.execute("ROLLBACK")
             return None
-        # Never forward queued root work without a current owner lease.
+        # Root terminal access still requires a live WebAuthn lease.
+        # The separate, fixed-schema docker_task broker is the ONLY exception:
+        # read-only inspection or an exact, one-time owner-approved action.
+        broker_only = False
         if agent[1] == "root":
             from root_sessions import enabled_device, valid as valid_root
-            if not enabled_device(device_id) or not valid_root(db,device_id,instance_id):
+            if not enabled_device(device_id):
                 db.execute("COMMIT")
                 return {}
+            broker_only = not valid_root(db,device_id,instance_id)
         db.execute("""UPDATE nexo_terminal_jobs SET state='expired'
                       WHERE device_id=? AND state='queued' AND created<?""",
                    (device_id, now - JOB_STALE_SECONDS))
-        row = db.execute("""SELECT job_id,action,payload FROM nexo_terminal_jobs
-                            WHERE device_id=? AND instance_id=? AND state='queued'
-                            ORDER BY created,job_id LIMIT 1""",
-                         (device_id, instance_id)).fetchone()
+        if broker_only:
+            row = db.execute("""SELECT job_id,action,payload FROM nexo_terminal_jobs
+                WHERE device_id=? AND instance_id=? AND state='queued'
+                  AND action='docker_task'
+                ORDER BY created,job_id LIMIT 1""",
+                (device_id,instance_id)).fetchone()
+        else:
+            row = db.execute("""SELECT job_id,action,payload FROM nexo_terminal_jobs
+                WHERE device_id=? AND instance_id=? AND state='queued'
+                ORDER BY created,job_id LIMIT 1""",
+                (device_id,instance_id)).fetchone()
         if not row:
             db.execute("COMMIT")
             return {}
