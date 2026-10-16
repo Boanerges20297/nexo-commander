@@ -1,0 +1,17 @@
+[Unit]
+Description=NEXO Remote - sessao root controlada
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/nexo-commander
+ExecStart=/usr/bin/python3 -u /opt/nexo-commander/scripts/nexo_remote_agent.py --config /etc/nexo/root-remote.json --endpoint http://172.16.4.21:8001 --service --log-file /var/lib/nexo/root-remote-service.log
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
