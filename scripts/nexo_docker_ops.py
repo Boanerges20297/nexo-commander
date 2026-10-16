@@ -15,6 +15,10 @@ LOG_SECRET = re.compile(
 )
 BEARER = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}")
 
+JSON_SECRET = re.compile(
+    r"""(?i)(["'](?:password|passwd|token|secret|api[_-]?key|authorization)["']\\s*:\\s*["'])([^"']+)(["'])"""
+)
+
 
 def _safe(job):
     if not isinstance(job, dict) or set(job) - {"job_id", "action", "kind", "target", "network"}:
@@ -79,6 +83,7 @@ def handle(job, *, runner=subprocess.run):
     # Redact the full bearer token BEFORE the generic Authorization key.
     # Otherwise the generic rule would only hide the word "Bearer".
     output = BEARER.sub(lambda m: m.group(1) + "[redacted]", output)
+    output = JSON_SECRET.sub(lambda m: m.group(1) + "[redacted]" + m.group(3), output)
     output = LOG_SECRET.sub(lambda m: m.group(1) + "[redacted]", output)
     return {"ok": result.returncode == 0,
             "operation": job["kind"],
