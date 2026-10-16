@@ -31,7 +31,7 @@ def _json(payload,status=200):
     return JSONResponse(payload,status_code=status,headers=headers)
 
 
-def page(db,csrf):
+def page(db,csrf,session_hash=None):
     from admin_plans import recent as recent_plans
     import time
     rows=recent_plans(db,limit=10)
@@ -96,6 +96,13 @@ def page(db,csrf):
     else:
         confirmed=set()
     readonly_done=readonly_bridge.completed(db) if readonly_bridge.ENABLED else {}
+    readonly_pending={}
+    if readonly_bridge.ENABLED and session_hash:
+        readonly_bridge.init(db)
+        readonly_pending={p:c for p,c in db.execute(
+            """SELECT plan_id,challenge_id FROM nexo_readonly_web_ceremonies
+            WHERE session_hash=? AND consumed=1 AND completed_at IS NULL
+            AND pending_job_id IS NOT NULL""",(session_hash,))}
     active=[r for r in rows if r[10]>now and r[11]=="preview_only"]
     for index,row in enumerate(active):
         plan_id,task,op,target,description,risk,impact,validation,mhash,created,expires,state,device=row
@@ -117,6 +124,12 @@ def page(db,csrf):
                               'style="color:#b1f2cd;font-weight:700">'
                               '✓ Consulta somente leitura concluída após validação biométrica.'
                               '</p>')
+            elif plan_id in readonly_pending:
+                pieces.append('<p data-readonly-pending="'
+                              +html.escape(readonly_pending[plan_id],quote=True)
+                              +'" data-plan-feedback role="status" tabindex="-1">'
+                              'Aguardando confirmação do broker. '
+                              'Nenhuma nova autorização será enviada.</p>')
             else:
                 pieces.append('<button type="button" data-readonly-plan="'
                               +html.escape(plan_id,quote=True)+'">'
@@ -164,7 +177,8 @@ def attach(mcp):
             session=portal.get_session(db,request)
             if session is None:
                 return portal.page(portal.owner_login_page())
-            return HTMLResponse(page(db,session[0]),headers={
+            return HTMLResponse(page(db,session[0],
+                portal._hash(request.cookies[portal.SESSION_COOKIE])),headers={
                 **portal.HEADERS,"Content-Security-Policy":PASSKEY_CSP})
 
     @mcp.custom_route("/approve/passkeys/app.js",methods=["GET"])
@@ -230,6 +244,10 @@ def attach(mcp):
                         "action","challenge_id","response"}:
                     result=await readonly_bridge.finish(
                         session_hash,obj["challenge_id"],obj["response"])
+                elif action=="readonly_status" and set(obj)=={
+                        "action","challenge_id"}:
+                    result=readonly_bridge.status(
+                        session_hash,obj["challenge_id"])
                 else:
                     return _json({"error":"Unsupported action"},400)
             except (ValueError,ImportError):

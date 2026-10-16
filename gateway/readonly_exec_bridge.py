@@ -6,6 +6,7 @@ production config continues to disable read-only execution.
 """
 import asyncio
 from contextlib import closing
+import json
 import os
 import sqlite3
 import time
@@ -37,8 +38,14 @@ def init(db):
         expires INTEGER NOT NULL,
         consumed INTEGER NOT NULL DEFAULT 0,
         completed_at INTEGER,
-        output TEXT
+        output TEXT,
+        pending_job_id TEXT
     )""")
+    columns={row[1] for row in db.execute(
+        "PRAGMA table_info(nexo_readonly_web_ceremonies)")}
+    if "pending_job_id" not in columns:
+        db.execute("ALTER TABLE nexo_readonly_web_ceremonies "
+                   "ADD COLUMN pending_job_id TEXT")
 
 
 def completed(db):
@@ -49,6 +56,78 @@ def completed(db):
             for row in db.execute("""SELECT plan_id,completed_at,output
                 FROM nexo_readonly_web_ceremonies
                 WHERE completed_at IS NOT NULL""")}
+
+
+def status(session_hash,challenge_id):
+    """Read an existing queue receipt; never enqueue or execute anything.
+
+    Every lookup is session-bound and scoped to its own readonly_complete job.
+    Expired/absent receipts remain unknown rather than claiming a failed run.
+    """
+    if not ENABLED:
+        return {"error":"Read-only status is disabled"}
+    if (not isinstance(session_hash,str) or len(session_hash)!=64
+            or not _uuid(challenge_id)):
+        return {"error":"Invalid confirmation lookup"}
+    with closing(connection()) as db:
+        init(db)
+        entry=db.execute("""SELECT pending_job_id,completed_at,output,consumed
+            FROM nexo_readonly_web_ceremonies
+            WHERE challenge_id=? AND session_hash=?""",
+            (challenge_id,session_hash)).fetchone()
+        if not entry:
+            return {"error":"Confirmation not found in owner session"}
+        job_id,completed_at,output,consumed=entry
+        if completed_at is not None:
+            return {"state":"succeeded","executed":True,"modified":False,
+                    "operation":"git.status","target":"nexo-commander",
+                    "output":output or ""}
+        if consumed!=1 or not _uuid(job_id):
+            return {"state":"confirmation_unavailable","executed":None}
+        available=db.execute("""SELECT 1 FROM sqlite_master
+            WHERE type='table' AND name='nexo_file_jobs'""").fetchone()
+        if not available:
+            return {"state":"confirmation_unavailable","executed":None}
+        row=db.execute("""SELECT state,result,task,device_id
+            FROM nexo_file_jobs WHERE job_id=?""",(job_id,)).fetchone()
+        if row is None:
+            return {"state":"confirmation_unavailable","executed":None}
+        queue_state,raw_result,raw_task,device_id=row
+        try:
+            task=json.loads(raw_task)
+            if (device_id!=OWNER_VPS_ID
+                    or task.get("operation")!="readonly_complete"
+                    or task.get("challenge_id")!=challenge_id
+                    or task.get("path")!=""):
+                return {"state":"confirmation_unavailable","executed":None}
+        except (ValueError,TypeError,AttributeError):
+            return {"state":"confirmation_unavailable","executed":None}
+        if queue_state in ("queued","claimed"):
+            return {"state":"pending_confirmation","executed":None}
+        if queue_state!="done":
+            return {"state":"confirmation_unavailable","executed":None}
+        try:
+            answer=json.loads(raw_result)
+            if not isinstance(answer,dict):
+                raise ValueError("Invalid broker result")
+        except (ValueError,TypeError):
+            return {"state":"confirmation_unavailable","executed":None}
+        if answer.get("executed") is False:
+            return {"state":"refused","executed":False}
+        text=answer.get("output")
+        if (answer.get("state")!="succeeded"
+                or answer.get("executed") is not True
+                or answer.get("modified") is not False
+                or (answer.get("operation"),answer.get("target"))!=SCOPE
+                or not isinstance(text,str) or len(text.encode("utf-8"))>4096):
+            return {"state":"confirmation_unavailable","executed":None}
+        db.execute("""UPDATE nexo_readonly_web_ceremonies SET
+            completed_at=?,output=? WHERE challenge_id=? AND session_hash=?
+            AND consumed=1 AND pending_job_id=? AND completed_at IS NULL""",
+            (int(time.time()),text,challenge_id,session_hash,job_id))
+        return {"state":"succeeded","executed":True,"modified":False,
+                "operation":"git.status","target":"nexo-commander",
+                "output":text}
 
 
 async def begin(session_hash,plan_id):
@@ -147,9 +226,19 @@ async def finish(session_hash,challenge_id,response):
     reply=await asyncio.to_thread(queue_and_wait,"readonly_complete","",
         OWNER_VPS_ID,challenge_id=challenge_id,response=response,envelope=fresh)
     if isinstance(reply,dict) and reply.get("state")=="pending_confirmation":
-        # No success/failure claim: a claimed job may finish after timeout.
+        # Bind the queue receipt to the original owner session and ceremony.
+        job_id=reply.get("job_id")
+        if not _uuid(job_id):
+            return {"state":"confirmation_unavailable","executed":None}
+        with closing(connection()) as db:
+            init(db)
+            saved=db.execute("""UPDATE nexo_readonly_web_ceremonies
+                SET pending_job_id=? WHERE challenge_id=? AND session_hash=?
+                AND consumed=1 AND pending_job_id IS NULL""",
+                (job_id,challenge_id,session_hash)).rowcount
+        if saved!=1:
+            return {"state":"confirmation_unavailable","executed":None}
         return {"state":"pending_confirmation","executed":None,
-                "job_id":reply.get("job_id"),
                 "note":"Waiting for independently verified broker result"}
     if not isinstance(reply,dict) or "error" in reply:
         return {"error":reply.get("error","Broker unavailable")

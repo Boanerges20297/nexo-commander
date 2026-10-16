@@ -1,6 +1,7 @@
 """Gateway read-only passkey bridge tests (not deployed)."""
 import asyncio
 import base64
+import json
 from contextlib import closing
 from pathlib import Path
 import os
@@ -19,6 +20,7 @@ import admin_plans
 import device_registry
 import passkey_stepup
 import readonly_exec_bridge as readonly
+import file_jobs
 from command_audit import digest
 
 
@@ -154,6 +156,93 @@ class GatewayReadonlyBridgeTests(unittest.TestCase):
             self.assertIn("error",denied)
         with closing(device_registry.connection()) as db:
             self.assertEqual(readonly.completed(db),{})
+
+    def _create_pending_receipt(self, *, result=None, device=None,
+                               challenge=None):
+        self.begin()
+        job_id=str(uuid.uuid4())
+        pending={"state":"pending_confirmation","job_id":job_id,
+                 "executed":None}
+        with patch.object(readonly,"queue_and_wait",return_value=pending):
+            claimed=asyncio.run(readonly.finish(
+                self.session,self.challenge,{"id":"dummy-owner-assertion"}))
+            self.assertEqual(claimed["state"],"pending_confirmation")
+            self.assertNotIn("job_id",claimed)  # Private queue reference.
+        task={"operation":"readonly_complete","path":"",
+              "challenge_id":challenge or self.challenge}
+        with file_jobs.db_open() as db:
+            db.execute("""INSERT INTO nexo_file_jobs(
+                job_id,device_id,task,state,created,result)
+                VALUES (?,?,?,?,?,?)""",
+                (job_id,device or readonly.OWNER_VPS_ID,json.dumps(task),
+                 "claimed" if result is None else "done",self.now,
+                 json.dumps(result) if result is not None else None))
+        return job_id
+
+    def test_pending_receipt_can_be_recovered_once_after_late_completion(self):
+        job_id=self._create_pending_receipt()
+        self.assertEqual(readonly.status(self.session,self.challenge)["state"],
+                         "pending_confirmation")
+        self.assertIn("error",readonly.status("b"*64,self.challenge))
+        valid={"state":"succeeded","executed":True,"modified":False,
+               "operation":"git.status","target":"nexo-commander",
+               "output":" M docs/readme.md"}
+        with file_jobs.db_open() as db:
+            db.execute("UPDATE nexo_file_jobs SET state='done',result=? "
+                       "WHERE job_id=?",(json.dumps(valid),job_id))
+        with patch.object(readonly,"queue_and_wait") as queue:
+            final=readonly.status(self.session,self.challenge)
+            self.assertEqual(final["state"],"succeeded")
+            self.assertEqual(final["output"]," M docs/readme.md")
+            self.assertTrue(readonly.status(self.session,self.challenge)["executed"])
+            queue.assert_not_called()
+        with closing(device_registry.connection()) as db:
+            self.assertIsNotNone(db.execute("""SELECT completed_at
+                FROM nexo_readonly_web_ceremonies WHERE challenge_id=?""",
+                (self.challenge,)).fetchone()[0])
+
+    def test_status_rejects_mismatched_job_even_if_response_says_success(self):
+        valid={"state":"succeeded","executed":True,"modified":False,
+               "operation":"git.status","target":"nexo-commander",
+               "output":""}
+        self._create_pending_receipt(result=valid,challenge=str(uuid.uuid4()))
+        status=readonly.status(self.session,self.challenge)
+        self.assertEqual(status["state"],"confirmation_unavailable")
+        self.assertIsNone(status["executed"])
+        self.assertIn("error",readonly.status(self.session,str(uuid.uuid4())))
+
+    def test_status_does_not_claim_success_from_untrusted_result(self):
+        invalid={"state":"succeeded","executed":True,"modified":True,
+                 "operation":"git.status","target":"nexo-commander",
+                 "output":""}
+        self._create_pending_receipt(result=invalid)
+        state=readonly.status(self.session,self.challenge)
+        self.assertEqual(state["state"],"confirmation_unavailable")
+        self.assertIsNone(state["executed"])
+
+    def test_status_refusal_never_claims_an_execution(self):
+        self._create_pending_receipt(result={"error":"Refused","executed":False})
+        final=readonly.status(self.session,self.challenge)
+        self.assertEqual(final["state"],"refused")
+        self.assertIs(final["executed"],False)
+
+    def test_old_ceremony_table_migrates_without_erasing_rows(self):
+        with closing(device_registry.connection()) as db:
+            db.execute("""CREATE TABLE nexo_readonly_web_ceremonies(
+                challenge_id TEXT PRIMARY KEY,plan_id TEXT UNIQUE NOT NULL,
+                session_hash TEXT NOT NULL,expires INTEGER NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0,completed_at INTEGER,
+                output TEXT)""")
+            db.execute("""INSERT INTO nexo_readonly_web_ceremonies(
+                challenge_id,plan_id,session_hash,expires)
+                VALUES (?,?,?,?)""",
+                (self.challenge,self.plan,self.session,self.now+80))
+            readonly.init(db)
+            self.assertIn("pending_job_id",{row[1] for row in db.execute(
+                "PRAGMA table_info(nexo_readonly_web_ceremonies)")})
+            self.assertEqual(db.execute("""SELECT plan_id FROM
+                nexo_readonly_web_ceremonies WHERE challenge_id=?""",
+                (self.challenge,)).fetchone()[0],self.plan)
 
     def test_disabled_blocks_even_a_valid_plan(self):
         readonly.ENABLED=False

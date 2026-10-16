@@ -132,6 +132,61 @@ class PasskeyRouteTests(unittest.TestCase):
         self.assertIn('finished.modified !== false',js)
         self.assertIn('finished.executed !== true',js)
 
+    def test_page_reload_recovers_pending_receipt_without_new_button(self):
+        import time
+        import uuid
+        original=web.readonly_bridge.ENABLED
+        web.readonly_bridge.ENABLED=True
+        try:
+            now=int(time.time())
+            plan_id=str(uuid.uuid4())
+            challenge_id=str(uuid.uuid4())
+            with portal._db() as db:
+                from admin_plans import init as init_plans
+                init_plans(db)
+                web.readonly_bridge.init(db)
+                db.execute("""INSERT INTO devices(device_id,hostname,platform,
+                    secret_hash,enrolled_at,last_seen,agent_version)
+                    VALUES (?,?,?,?,?,?,?)""",
+                    (web.readonly_bridge.OWNER_VPS_ID,"bta","linux",
+                     "a"*64,now,now,"linux-0.4.1"))
+                db.execute("""INSERT INTO nexo_admin_plans
+                    (plan_id,device_id,task_id,operation,target,description,risk,
+                     impact,validation,manifest_sha256,created,expires)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (plan_id,web.readonly_bridge.OWNER_VPS_ID,"readonly-test",
+                     "git.status","nexo-commander","Read-only verification",
+                     "low","inspect","none","f"*64,now,now+300))
+                db.execute("""INSERT INTO nexo_readonly_web_ceremonies(
+                    challenge_id,plan_id,session_hash,expires,
+                    consumed,pending_job_id) VALUES (?,?,?,?,1,?)""",
+                    (challenge_id,plan_id,portal._hash(self.session),
+                     now+90,str(uuid.uuid4())))
+            response=asyncio.run(self.view(req(
+                "GET","/approve/passkeys",cookie=self.cookie)))
+            self.assertEqual(response.status_code,200)
+            page=response.body.decode()
+            self.assertIn('data-readonly-pending="'+challenge_id+'"',page)
+            self.assertNotIn('data-readonly-plan="'+plan_id+'"',page)
+        finally:
+            web.readonly_bridge.ENABLED=original
+
+    def test_readonly_status_lookup_requires_owner_session_and_csrf(self):
+        import uuid
+        challenge=str(uuid.uuid4())
+        payload={"action":"readonly_status","challenge_id":challenge}
+        self.assertEqual(self.run_api(payload,cookie="").status_code,401)
+        self.assertEqual(self.run_api(payload,csrf="bad").status_code,403)
+        self.assertEqual(self.run_api(payload,
+            origin="https://untrusted.example").status_code,403)
+        with patch.object(web.readonly_bridge,"status",return_value={
+                "state":"pending_confirmation","executed":None}) as lookup:
+            reply=self.run_api(payload)
+            self.assertEqual(reply.status_code,200)
+            self.assertEqual(json.loads(reply.body)["state"],
+                             "pending_confirmation")
+            lookup.assert_called_once()
+
     def test_anonymous_cannot_view_personal_plan(self):
         result=asyncio.run(self.view(req("GET","/approve/passkeys")))
         self.assertEqual(result.status_code,200)

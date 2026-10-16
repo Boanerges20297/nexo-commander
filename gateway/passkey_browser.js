@@ -299,6 +299,41 @@ document.querySelectorAll("[data-broker-plan]").forEach(button => {
   });
 });
 
+async function checkReadonlyReceipt(challengeId, target, button = null) {
+  // Lookup only: never submits another WebAuthn assertion or operation.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const result = await api({ action: "readonly_status", challenge_id: challengeId });
+    if (result.state === "succeeded" && result.executed === true &&
+        result.modified === false && result.operation === "git.status" &&
+        result.target === "nexo-commander") {
+      report(target, "✓ Consulta Git concluída. Nenhum arquivo alterado. " +
+        (result.output || "Repositório sem alterações rastreadas."), "success");
+      if (button) button.textContent = "Consulta concluída ✓";
+      return true;
+    }
+    if (result.state === "refused" && result.executed === false) {
+      report(target, "O broker recusou a consulta. Nenhuma execução foi confirmada.", "error");
+      return false;
+    }
+    if (result.state !== "pending_confirmation") {
+      report(target, "Não foi possível confirmar o resultado. " +
+        "Não reenvie a biometria; consulte o histórico antes de solicitar outra tarefa.");
+      return false;
+    }
+    report(target, "Aguardando confirmação da consulta pelo broker. " +
+      "A autorização não será reenviada.");
+    if (attempt < 7) await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  report(target, "O resultado ainda está pendente. Atualize esta página " +
+    "para consultar novamente, sem autorizar outra execução.");
+  return false;
+}
+document.querySelectorAll("[data-readonly-pending]").forEach(element => {
+  void checkReadonlyReceipt(element.dataset.readonlyPending, element)
+    .catch(() => report(element, "Consulta indisponível. " +
+      "Não é possível afirmar se a operação terminou; atualize a página."));
+});
+
 /* Read-only NEXO Git inspection. Enabled only after a distinct reviewed
    Gateway, agent and independent broker rollout. No write/restart command. */
 document.querySelectorAll("[data-readonly-plan]").forEach(button => {
@@ -344,6 +379,14 @@ document.querySelectorAll("[data-readonly-plan]").forEach(button => {
         action: "complete_readonly",
         challenge_id: started.challenge_id, response,
       });
+      if (finished.state === "pending_confirmation" ||
+          finished.state === "confirmation_unavailable") {
+        completed = true; // Never enable resubmission of a consumed challenge.
+        button.textContent = "Consultando confirmação...";
+        await checkReadonlyReceipt(started.challenge_id, local, button);
+        local?.focus();
+        return;
+      }
       if (finished.state !== "succeeded" || finished.executed !== true ||
           finished.modified !== false || finished.operation !== "git.status" ||
           finished.target !== "nexo-commander")
