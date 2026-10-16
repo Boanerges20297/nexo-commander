@@ -165,32 +165,29 @@ class MaintenanceProtocolTests(unittest.TestCase):
         self.assertIn("error",self._request(json.dumps({
             "action":"execute","plan_id":self.plan,"owner_approved":True}).encode()))
 
-    def test_readonly_rpc_requires_fresh_proof_one_time(self):
+    def test_readonly_rpc_flag_cannot_bypass_missing_signed_plan_binding(self):
         with patch.dict("os.environ",{"NEXO_READONLY_EXEC_ENABLED":"yes"}):
-            prepared=self._request(json.dumps({
-                "action":"readonly_prepare","plan_id":self.plan,
-                "device_id":self.device,"operation":"git.status",
-                "target":"nexo-commander"}).encode())
-            self.assertEqual(prepared["intent"],"read_only_execution")
-            self.assertFalse(prepared["executable"])
-            with patch.object(broker.readonly_exec,"verify_assertion",
-                              return_value={"verified":True,"credential_sha256":"d"*64,
-                                            "sign_count":1}), patch.object(
-                              broker.readonly_exec,"run_git_status",
-                              return_value="") as reader:
-                payload={"action":"readonly_complete",
-                         "challenge_id":prepared["challenge_id"],
-                         "response":{"id":"test-assertion"}}
-                result=self._request(json.dumps(payload).encode())
-                self.assertEqual(result["state"],"succeeded")
-                self.assertFalse(result["modified"])
-                self.assertEqual(reader.call_count,1)
-                self.assertIn("error",self._request(json.dumps(payload).encode()))
-                self.assertEqual(reader.call_count,1)
-            self.assertIn("error",self._request(json.dumps({
-                "action":"readonly_prepare","plan_id":str(uuid.uuid4()),
-                "device_id":self.device,"operation":"git.fetch",
-                "target":"nexo-commander"}).encode()))
+            with patch.object(broker.readonly_exec,"prepare") as prep, patch.object(
+                    broker.readonly_exec,"complete") as complete, patch.object(
+                    broker.readonly_exec,"run_git_status") as runner:
+                for payload in (
+                    {"action":"readonly_prepare","plan_id":self.plan,
+                     "device_id":self.device,"operation":"git.status",
+                     "target":"nexo-commander"},
+                    {"action":"readonly_complete","challenge_id":str(uuid.uuid4()),
+                     "response":{"id":"signed-but-untrusted"}}):
+                    result=self._request(json.dumps(payload).encode())
+                    self.assertEqual(result["error"],
+                                     "Read-only origin binding not deployed")
+                    self.assertIs(result["executed"],False)
+                prep.assert_not_called()
+                complete.assert_not_called()
+                runner.assert_not_called()
+            self.assertEqual(self.db.execute(
+                "SELECT count(*) FROM sqlite_master "
+                "WHERE type='table' AND name='nexo_readonly_exec'"
+                ).fetchone()[0],0)
+
 
 
 if __name__=="__main__":

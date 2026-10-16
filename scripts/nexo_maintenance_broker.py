@@ -234,17 +234,12 @@ def handle(conn,expected_uid,db):
                 "action","challenge_id","response"}:
             return prove_owner_signature(db,request["challenge_id"],
                                          request["response"])
-        # Experimental read-only Git status. Disabled unless owner explicitly
-        # opts in during a SEPARATE, reviewed rollout. Never a general executor.
-        if request["action"]=="readonly_prepare" and set(request)=={
-                "action","plan_id","device_id","operation","target"}:
-            return readonly_exec.prepare(db,plan_id=request["plan_id"],
-                device_id=request["device_id"],operation=request["operation"],
-                target=request["target"])
-        if request["action"]=="readonly_complete" and set(request)=={
-                "action","challenge_id","response"}:
-            return readonly_exec.complete(db,request["challenge_id"],
-                                         request["response"])
+        # Fail closed even if an operator sets the experimental flag:
+        # the independent Gateway-signed plan check is not yet wired here.
+        # No execution RPC is reachable through this production-facing socket.
+        if request["action"] in ("readonly_prepare","readonly_complete"):
+            return {"error":"Read-only origin binding not deployed",
+                    "executed":False}
         return {"error":"No authorization or execution method exists"}
     except (OSError,ValueError,UnicodeError,sqlite3.Error,socket.timeout) as exc:
         return {"error":"Maintenance broker refused: "+type(exc).__name__}
