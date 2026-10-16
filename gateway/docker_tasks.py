@@ -155,7 +155,7 @@ def operation(kind, target, network=""):
             operation="docker_critical")
     if not approved:
         from approval_portal import queue_request
-        preview = kind + " " + target + ((" on " + network) if network else "")
+        preview = (kind + " " + target + ((" on " + network) if network else "")).strip()
         decision = queue_request(
             device_id=device, task_id=task,
             description="Aprovar UMA operação Docker na VPS: " + preview,
