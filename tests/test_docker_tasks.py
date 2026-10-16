@@ -178,6 +178,29 @@ class GatewayBrokerTests(unittest.TestCase):
             self.assertEqual(submit.call_args.args[2], payload)
             self.assertEqual(submit.call_args.args[3], task)
 
+    def test_approval_reissued_after_same_docker_task_was_consumed(self):
+        self.grant_root()
+        first = docker_tasks.operation("container.restart", "somos-enigma")
+        self.assertEqual(first["status"], "approval_required")
+        payload = docker_tasks._checked("container.restart", "somos-enigma")
+        task = docker_tasks._task_id(self.device, self.instance, payload)
+        with closing(device_registry.connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE nexo_portal_requests SET status='approved' WHERE request_id=?",
+                       (first["request_id"],))
+            task_approvals.issue(
+                db, owner_verified=True, device_id=self.device,
+                task_id=task, operations=["docker_critical"], ttl_seconds=300)
+            task_approvals.revoke_task(db, device_id=self.device, task_id=task)
+            db.execute("COMMIT")
+        second = docker_tasks.operation("container.restart", "somos-enigma")
+        self.assertEqual(second["status"], "approval_required")
+        self.assertNotEqual(second["request_id"], first["request_id"])
+        with closing(device_registry.connection()) as db:
+            row = db.execute("SELECT status FROM nexo_portal_requests WHERE request_id=?",
+                             (second["request_id"],)).fetchone()
+        self.assertEqual(row[0], "pending")
+
     def test_exact_grant_consumed_when_queued_and_cannot_be_replayed(self):
         self.grant_root()
         payload = docker_tasks._checked(
