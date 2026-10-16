@@ -217,7 +217,7 @@ class GatewayBrokerTests(unittest.TestCase):
             until = time.monotonic() + 5
             while time.monotonic() < until:
                 job = terminal_jobs.claim(self.device, self.secret, self.instance)
-                if job and job.get("action") == "docker_query":
+                if job and job.get("action") == "docker_mutate":
                     jobs.append(job)
                     terminal_jobs.complete(
                         self.device, self.secret, self.instance, job["job_id"],
