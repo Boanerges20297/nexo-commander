@@ -56,6 +56,34 @@ class WindowsRemoteResilience(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertIn(token, PS1)
 
+    def test_watchdog_and_remote_terminal_are_windowless(self):
+        task = PS1.split("function InstallRemoteWatchdog {", 1)[1].split(
+            "function RemoteTaskInfo {", 1)[0]
+        self.assertIn("$w=PythonWindow", task)
+        self.assertIn("New-ScheduledTaskAction -Execute $w", task)
+        self.assertIn(r"notebook\nexo_watchdog.py", task)
+        self.assertNotIn("New-ScheduledTaskAction -Execute $psexe", task)
+        terminal = (ROOT / "scripts" / "nexo_remote_agent.py").read_text(encoding="utf-8")
+        self.assertIn('getattr(subprocess, "CREATE_NO_WINDOW", 0)', terminal)
+
+    def test_watchdog_child_uses_create_no_window_and_keeps_ensure(self):
+        import importlib.util
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        path = ROOT / "notebook" / "nexo_watchdog.py"
+        spec = importlib.util.spec_from_file_location("nexo_watchdog_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.object(module.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+             patch.object(module.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(run.call_args.kwargs["creationflags"], 0x08000000)
+        self.assertEqual(run.call_args.kwargs["timeout"], 50)
+        self.assertEqual(run.call_args.args[0][-2:], ["remote", "ensure"])
+        self.assertEqual(run.call_args.kwargs["stdin"], module.subprocess.DEVNULL)
+
     def test_dropped_vpn_does_not_cause_restart_storm(self):
         code = PS1.split("function RemoteEnsure {", 1)[1].split(
             "function InstallRemoteWatchdog", 1

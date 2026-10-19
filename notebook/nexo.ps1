@@ -98,9 +98,12 @@ function RemoteEnsure {
 }
 function InstallRemoteWatchdog {
     $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $psexe=Join-Path $PSHOME 'powershell.exe'
-    $args='-NoProfile -ExecutionPolicy Bypass -File "'+$source+'\notebook\nexo.ps1" remote ensure'
-    $action=New-ScheduledTaskAction -Execute $psexe -Argument $args -WorkingDirectory $source
+    # Pythonw has no console; its helper starts PowerShell with CREATE_NO_WINDOW.
+    $w=PythonWindow
+    $runner=Join-Path $source 'notebook\nexo_watchdog.py'
+    if (-not (Test-Path -LiteralPath $runner)) { Fail 'Watchdog ausente. Use nexo update.' }
+    $args='"'+$runner+'"'
+    $action=New-ScheduledTaskAction -Execute $w -Argument $args -WorkingDirectory $source
     $trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
     $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew

@@ -102,7 +102,9 @@ class TerminalSession:
                 del self._buffer[:len(self._buffer) - MAX_BUFFER]
 
     def _start_windows(self):
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        # Keep the remote shell attached to our pipes, not the user's desktop.
+        flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
         argv = [self.shell]
         base = os.path.basename(self.shell).lower()
         if "powershell" in base:
