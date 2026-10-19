@@ -406,17 +406,28 @@ try {
             if ($ExtraArgs.Count -ne 1 -or $ExtraArgs[0] -notin @('on','off')) { Fail 'Use: nexo autostart on|off' }
             AutoStart ($ExtraArgs[0] -eq 'on')
         }
+        'post-update' {
+            # Runs in a FRESH PowerShell process after the repository pull.
+            # The updater's old functions stay loaded in its calling process;
+            # never reinstall tasks with stale in-memory definitions.
+            TestCode
+            SetupLauncher
+            if (@(Running).Count) { StopAgent; StartAgent }
+            if (RemoteTaskInfo) { InstallRemoteTask; StopRemoteService; StartRemoteService }
+            Write-Host 'NEXO atualizado e validado.'
+        }
         'update' {
             if (-not (Test-Path (Join-Path $source '.git'))) { Fail 'Use nexo install primeiro.' }
             $changes=& git -C $source status --porcelain
             if ($LASTEXITCODE -ne 0 -or $changes) { Fail 'Repositorio com mudancas locais. Sem atualizacao automatica.' }
             & git -C $source pull --ff-only
             if ($LASTEXITCODE -ne 0) { Fail 'Atualizacao Git falhou. Agente mantido.' }
-            TestCode
-            SetupLauncher
-            if (@(Running).Count) { StopAgent; StartAgent }
-            if (RemoteTaskInfo) { InstallRemoteTask; StopRemoteService; StartRemoteService }
-            Write-Host 'NEXO atualizado e validado.'
+            # Reload the updated script before applying service/watchdog definitions.
+            # Direct invocation reuses this console; no extra visible window.
+            $launcher=Join-Path $source 'notebook\nexo.ps1'
+            $powershell=Join-Path $PSHOME 'powershell.exe'
+            & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $launcher 'post-update'
+            if ($LASTEXITCODE -ne 0) { Fail 'Atualizacao baixada, mas a aplicacao/testes falhou. Agente anterior preservado quando possivel.' }
         }
         default {
             Write-Warning ('Comando desconhecido: '+$Action)
