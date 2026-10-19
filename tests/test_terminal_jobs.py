@@ -1,4 +1,5 @@
 """Tests for the foreground NEXO Remote terminal queue."""
+from contextlib import closing
 from pathlib import Path
 import sys
 import tempfile
@@ -90,7 +91,7 @@ class TerminalQueue(unittest.TestCase):
             "input",self.device,session_id=session,data=command)
         self.assertEqual(first.get("status"),"approval_required",first)
         self.assertEqual(first.get("risk"),"critical")
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             queued=db.execute(
                 "SELECT COUNT(*) FROM nexo_terminal_jobs WHERE state='queued'"
             ).fetchone()[0]
@@ -132,9 +133,48 @@ class TerminalQueue(unittest.TestCase):
         again=terminal_jobs.queue_and_wait(
             "input",self.device,session_id=session,data=command)
         self.assertEqual(again.get("status"),"approval_required",again)
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             events=terminal_audit.recent(db,limit=10)
         self.assertTrue(any(e["event"]=="approval_consumed" for e in events))
+        delivered = [e for e in events if e["event"] == "input_delivered"]
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(delivered[0]["command_sha256"],
+                         terminal_policy.classify(command)["command_sha256"])
+        self.assertNotIn("git push", delivered[0]["command"])
+        with closing(device_registry.connection()) as db:
+            self.assertTrue(terminal_audit.verify(db)["ok"])
+
+    def test_partial_stdin_write_is_audited_as_rejected_without_content(self):
+        session = str(uuid.uuid4())
+        command = "echo private-session-marker\\n"
+        seen = []
+        def worker():
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                job = terminal_jobs.claim(self.device, self.secret, self.instance)
+                if job:
+                    seen.append(job)
+                    terminal_jobs.complete(
+                        self.device, self.secret, self.instance, job["job_id"],
+                        {"session_id": session, "accepted_bytes": 0})
+                    return
+                time.sleep(.02)
+            self.fail("worker did not receive input")
+        thread = threading.Thread(target=worker)
+        thread.start()
+        result = terminal_jobs.queue_and_wait(
+            "input", self.device, session_id=session, data=command)
+        thread.join(timeout=4)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result["accepted_bytes"], 0)
+        self.assertEqual(seen[0]["action"], "input")
+        with closing(device_registry.connection()) as db:
+            events = terminal_audit.recent(db, limit=10)
+            self.assertTrue(terminal_audit.verify(db)["ok"])
+        rejected = [e for e in events if e["event"] == "input_rejected"]
+        self.assertEqual(len(rejected), 1)
+        self.assertNotIn("private-session-marker", str(rejected))
+
 
     def test_disabled_fails_closed(self):
         terminal_jobs.ENABLED=False

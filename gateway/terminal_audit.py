@@ -9,7 +9,8 @@ import json
 import re
 import time
 
-EVENTS=frozenset({"queued","approval_requested","approval_consumed","blocked"})
+EVENTS=frozenset({"queued","approval_requested","approval_consumed","blocked",
+                  "input_delivered","input_rejected"})
 RISKS=frozenset({"normal","critical","destructive"})
 ZERO="0"*64
 HEX=re.compile(r"^[0-9a-f]{64}$")

@@ -393,5 +393,26 @@ def complete(device_id, secret, instance_id, job_id, result):
         if changed != 1:
             db.execute("ROLLBACK")
             return False
+        # A queued input does not prove agent delivery. Record only an
+        # acknowledged write to remote stdin; never persist shell output.
+        row = db.execute("""SELECT action,payload FROM nexo_terminal_jobs
+            WHERE job_id=? AND device_id=? AND instance_id=?""",
+            (job_id, device_id, instance_id)).fetchone()
+        if row and row[0] == "input":
+            from terminal_policy import classify
+            from terminal_audit import append as audit_append
+            payload = json.loads(row[1])
+            command = payload["data"]
+            decision = classify(command)
+            accepted = result.get("accepted_bytes")
+            delivered = (type(accepted) is int and
+                         accepted == len(command.encode("utf-8")))
+            audit_append(
+                db, event="input_delivered" if delivered else "input_rejected",
+                device_id=device_id, instance_id=instance_id,
+                session_id=payload["session_id"], risk=decision["risk"],
+                command_sha256=decision["command_sha256"],
+                command_redacted="[remote stdin accepted]" if delivered
+                                 else "[remote stdin not fully accepted]")
         db.execute("COMMIT")
         return True

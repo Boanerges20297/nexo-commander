@@ -1,5 +1,6 @@
 """Regression tests for explicitly enrolled owner-root Remote lease."""
 import os
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
@@ -32,7 +33,7 @@ class RootSessionTests(unittest.TestCase):
                                  "nexo.neuro-diagnosis.tech")),
         ]
         for p in self.patches:p.start()
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             terminal_jobs.init(db)
             root_sessions.init(db)
             passkey_stepup.init(db)
@@ -57,17 +58,17 @@ class RootSessionTests(unittest.TestCase):
         req=root_sessions.require(DEVICE,INSTANCE)
         self.assertEqual(req["status"],"owner_passkey_required")
         self.assertFalse(self.valid())
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             self.assertEqual(len(root_sessions.pending(db)),1)
 
     def valid(self):
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             return root_sessions.valid(db,DEVICE,INSTANCE)
 
     def test_queued_work_is_not_delivered_after_root_revocation(self):
         import json
         job_id=str(uuid.uuid4())
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             db.execute("""INSERT INTO nexo_terminal_jobs
                 (job_id,device_id,instance_id,action,payload,state,created)
                 VALUES(?,?,?,?,?,'queued',?)""",
@@ -79,7 +80,7 @@ class RootSessionTests(unittest.TestCase):
                 terminal_jobs,"connection",self.connect):
             result=terminal_jobs.claim(DEVICE,"test",INSTANCE)
         self.assertEqual(result,{})
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             state=db.execute("SELECT state FROM nexo_terminal_jobs WHERE job_id=?",
                              (job_id,)).fetchone()[0]
         self.assertEqual(state,"queued")
@@ -100,7 +101,7 @@ class RootSessionTests(unittest.TestCase):
         req=root_sessions.require(DEVICE,INSTANCE)
         with patch.object(root_sessions,"_authentication_options",
                           lambda **kw:{"challenge":"mock"}):
-            with self.connect() as db:
+            with closing(self.connect()) as db:
                 started=root_sessions.begin(db,SESSION,req["request_id"])
         self.assertIn("challenge_id",started)
         verified=SimpleNamespace(user_verified=True,
@@ -108,17 +109,17 @@ class RootSessionTests(unittest.TestCase):
         with patch.object(root_sessions,"_verify_authentication",
                           lambda *args,**kw:verified),patch.object(
                           root_sessions,"_b64",lambda value:"owner"):
-            with self.connect() as db:
+            with closing(self.connect()) as db:
                 authorized=root_sessions.complete(
                     db,SESSION,started["challenge_id"],{"id":"owner"})
             self.assertTrue(authorized["authorized"])
             self.assertTrue(self.valid())
             self.assertIsNone(root_sessions.require(DEVICE,INSTANCE))
-            with self.connect() as db:
+            with closing(self.connect()) as db:
                 replay=root_sessions.complete(
                     db,SESSION,started["challenge_id"],{"id":"owner"})
             self.assertIn("error",replay)
-        with self.connect() as db:
+        with closing(self.connect()) as db:
             self.assertFalse(root_sessions.valid(db,DEVICE,str(uuid.uuid4())))
             self.assertTrue(root_sessions.revoke(db,DEVICE)["revoked"])
         self.assertFalse(self.valid())
