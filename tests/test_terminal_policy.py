@@ -69,6 +69,26 @@ class TerminalPolicyTests(unittest.TestCase):
             self.assertEqual(terminal_policy.classify(command)["risk"],
                              "critical",command)
 
+    def test_compose_mutations_and_image_retagging_require_owner_gate(self):
+        for command in (
+            "docker compose up -d --no-deps gateway agenthub\n",
+            "docker compose --project-directory /opt/nexo --env-file /etc/nexo/test.env -p nexo-gateway -f compose.yaml up -d gateway\n",
+            'COMPOSE_FILES="$(docker inspect nexo-gateway)"; ARGS=(-f compose.yaml); docker compose "${ARGS[@]}" up -d gateway\n',
+            "podman compose up --detach service\n",
+            "docker compose down\n",
+            "docker tag nexo-gateway:old nexo-gateway:latest\n",
+            "docker image tag nexo-gateway:old nexo-gateway:latest\n",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(terminal_policy.classify(command)["risk"], ("critical","destructive"))
+        for command in (
+            "docker compose config --quiet\n",
+            "docker compose ps\n",
+            "docker image inspect nexo-gateway:latest\n",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(terminal_policy.classify(command)["risk"], "normal")
+
     def test_docker_run_rm_option_is_not_a_delete_command(self):
         self.assertEqual(
             terminal_policy.classify("docker run --rm alpine echo ok\n")["risk"],
