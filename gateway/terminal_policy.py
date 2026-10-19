@@ -23,6 +23,9 @@ _CRITICAL = (
     r"(?i)(?:^|[;&|]\s*)(?:iptables|nft|ufw|firewall-cmd|netsh)\b",
     r"(?i)\bsystemctl\s+(?:start|stop|restart|enable|disable|mask|unmask)\b",
     r"(?i)\bdocker\s+(?:stop|restart|kill|rm|rmi|network\s+rm|compose\s+down)\b",
+    # Compose up changes running services and must never bypass one-use approval.
+    r"(?i)\b(?:docker|podman)\s+compose\b[^\n]*\b(?:up|create|start|stop|restart|run|build|pull|push)\b",
+    r"(?i)\bdocker\s+(?:tag|image\s+tag)\b",
     r"(?i)\bgit\s+(?:push|rebase|merge|cherry-pick|commit|tag\s+-d)\b",
     r"(?i)(?:^|[;&|]\s*)(?:reg|sc|runas|bcdedit|Set-LocalUser|New-LocalUser|Remove-LocalUser)\b",
     r"(?i)\b(?:Stop-Service|Restart-Service|Set-Service|New-Service|Remove-Service|Set-ExecutionPolicy|Set-NetFirewallProfile|New-NetFirewallRule|Remove-NetFirewallRule|Enable-NetFirewallRule|Disable-NetFirewallRule)\b",
