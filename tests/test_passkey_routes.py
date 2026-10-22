@@ -135,6 +135,57 @@ class PasskeyRouteTests(unittest.TestCase):
         finally:
             web.broker_bridge.ENABLED=original_bridge
 
+    def test_root_approval_identifies_host_and_revocation_is_device_scoped(self):
+        import time
+        import uuid
+        import root_sessions
+        import terminal_jobs
+        bta=str(uuid.uuid4())
+        prontoar=str(uuid.uuid4())
+        with patch.object(root_sessions,"ROOT_DEVICE",bta),patch.object(
+                root_sessions,"EXTRA_ROOT_DEVICES",frozenset({prontoar})):
+            with portal._db() as db:
+                root_sessions.init(db)
+                terminal_jobs.init(db)
+                for index,(device,name) in enumerate(((bta,"bta-root-owner"),
+                                                      (prontoar,"prontoar-root-owner"))):
+                    db.execute("""INSERT INTO devices
+                        (device_id,hostname,platform,secret_hash,enrolled_at)
+                        VALUES (?,?,?,?,?)""",
+                        (device,name,"Linux","f"*64,int(time.time())+index))
+                    instance=str(uuid.uuid4())
+                    db.execute("""INSERT INTO nexo_remote_agents
+                        VALUES (?,?,?,?,?,?,?,?)""",
+                        (device,instance,"root","Linux","/bin/bash",
+                         1234,int(time.time()),int(time.time())))
+                    db.execute("""INSERT INTO nexo_root_leases
+                        (device_id,instance_id,expires,revoked,request_id)
+                        VALUES (?,?,?,?,?)""",
+                        (device,instance,int(time.time())+200,0,str(uuid.uuid4())))
+                    if device==prontoar:
+                        db.execute("""INSERT INTO nexo_root_requests
+                            (request_id,device_id,instance_id,created,expires,state)
+                            VALUES (?,?,?,?,?,'pending')""",
+                            (str(uuid.uuid4()),device,instance,
+                             int(time.time()),int(time.time())+200))
+            page=asyncio.run(self.view(req("GET","/approve/passkeys",cookie=self.cookie)))
+            markup=page.body.decode()
+            self.assertIn("Máquina: prontoar-root-owner",markup)
+            self.assertIn('data-root-revoke="'+prontoar+'"',markup)
+            self.assertIn('data-root-revoke="'+bta+'"',markup)
+            response=self.run_api({"action":"revoke_root","device_id":prontoar})
+            self.assertEqual(response.status_code,200)
+            self.assertTrue(json.loads(response.body)["revoked"])
+            with portal._db() as db:
+                self.assertEqual(db.execute(
+                    "SELECT revoked FROM nexo_root_leases WHERE device_id=?",
+                    (bta,)).fetchone()[0],0)
+                self.assertEqual(db.execute(
+                    "SELECT revoked FROM nexo_root_leases WHERE device_id=?",
+                    (prontoar,)).fetchone()[0],1)
+            denied=self.run_api({"action":"revoke_root","device_id":str(uuid.uuid4())})
+            self.assertEqual(denied.status_code,400)
+
     def test_browser_handles_used_challenge_and_shows_feedback_in_card(self):
         js=web.JS_SOURCE
         self.assertIn("Plan already challenged",js)
