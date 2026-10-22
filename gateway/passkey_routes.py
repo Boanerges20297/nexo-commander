@@ -134,8 +134,12 @@ def page(db,csrf):
     if not requests:
         pieces.append('<p>Não há sessões root aguardando autorização biométrica.</p>')
     for req in requests:
+        registered=db.execute(
+            "SELECT hostname FROM devices WHERE device_id=? AND revoked=0",
+            (req["device_id"],)).fetchone()
+        hostname=html.escape(registered[0] if registered else req["device_id"])
         pieces.append('<article><strong>Solicitação de terminal root</strong>'
-                      '<p>Máquina: bta (VPS) · identidade: root (UID 0)</p>'
+                      '<p>Máquina: '+hostname+' · identidade: root (UID 0)</p>'
                       '<p>Acesso por 15 minutos, revogável, com auditoria. '
                       'Operações críticas continuam exigindo confirmação individual.</p>'
                       '<button type="button" data-root-request="'
@@ -143,7 +147,17 @@ def page(db,csrf):
                       +'">Autorizar sessão root com passkey</button>'
                       '<p data-plan-feedback role="status" tabindex="-1"></p>'
                       '</article>')
-    pieces.append('<button type="button" id="revoke-root">Revogar acesso root</button>')
+    for device_id in root_sessions.configured_devices():
+        registered=db.execute(
+            "SELECT hostname FROM devices WHERE device_id=? AND revoked=0",
+            (device_id,)).fetchone()
+        if not registered:
+            continue
+        name=html.escape(registered[0])
+        attribute=' id="revoke-root"' if device_id==root_sessions.ROOT_DEVICE else ''
+        pieces.append('<button type="button"'+attribute+' data-root-revoke="'
+                      +html.escape(device_id,quote=True)+'">Revogar root: '
+                      +name+'</button>')
     pieces.append('<p id="root-result" role="status" tabindex="-1"></p>')
     pieces.append('<p id="passkey-result" role="status" tabindex="-1" '
                   'aria-live="polite" hidden></p>')
@@ -223,8 +237,11 @@ def attach(mcp):
                         "action","challenge_id","response"}:
                     result=root_sessions.complete(
                         db,session_hash,obj["challenge_id"],obj["response"])
-                elif action=="revoke_root" and set(obj)=={"action"}:
-                    result=root_sessions.revoke(db,root_sessions.ROOT_DEVICE)
+                elif action=="revoke_root" and set(obj) in (
+                        {"action"},{"action","device_id"}):
+                    # A one-device revocation cannot affect a different VPS.
+                    result=root_sessions.revoke(
+                        db,obj.get("device_id",root_sessions.ROOT_DEVICE))
                 elif action=="begin_broker_proof" and set(obj)=={"action","plan_id"}:
                     result=await broker_bridge.begin(session_hash,obj["plan_id"])
                 elif action=="complete_broker_proof" and set(obj)=={
