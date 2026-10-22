@@ -1,0 +1,10 @@
+# Optional explicit allowlist expansion for a second root Remote device.
+# Include alongside the canonical overlays; never publish the agent hub.
+# The original NEXO_ROOT_REMOTE_DEVICE_ID remains unchanged for BTA.
+services:
+  gateway:
+    environment:
+      NEXO_ROOT_REMOTE_EXTRA_DEVICE_IDS: ${NEXO_ROOT_REMOTE_EXTRA_DEVICE_IDS:-}
+  agenthub:
+    environment:
+      NEXO_ROOT_REMOTE_EXTRA_DEVICE_IDS: ${NEXO_ROOT_REMOTE_EXTRA_DEVICE_IDS:-}
