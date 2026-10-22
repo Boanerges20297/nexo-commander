@@ -1,0 +1,20 @@
+[Unit]
+Description=NEXO Pronto-Ar root Remote (owner passkey required)
+After=network-online.target prontoar-nexo-tunnel.service
+Wants=network-online.target
+Requires=prontoar-nexo-tunnel.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/nexo-prontoar-root
+ExecStart=/usr/bin/python3 -u /opt/nexo-prontoar-root/nexo_remote_agent.py --config /etc/nexo/prontoar-root-remote.json --endpoint http://127.0.0.1:18767 --service --log-file /var/log/nexo-prontoar-root.log
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
