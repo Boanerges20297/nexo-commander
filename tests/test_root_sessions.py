@@ -27,6 +27,7 @@ class RootSessionTests(unittest.TestCase):
         self.path=Path(self.tmp.name)/"state.db"
         self.patches=[
             patch.object(root_sessions,"ROOT_DEVICE",DEVICE),
+            patch.object(root_sessions,"EXTRA_ROOT_DEVICES",frozenset()),
             patch.object(root_sessions,"connection",self.connect),
             patch.object(root_sessions,"rp_config",
                          lambda:("https://nexo.neuro-diagnosis.tech",
@@ -96,6 +97,50 @@ class RootSessionTests(unittest.TestCase):
     def test_different_instance_is_not_authorized(self):
         req=root_sessions.require(DEVICE,str(uuid.uuid4()))
         self.assertIn("error",req)
+
+    def test_second_root_vps_requires_separate_passkey_and_lease(self):
+        another=str(uuid.uuid4())
+        another_instance=str(uuid.uuid4())
+        with patch.object(root_sessions,"EXTRA_ROOT_DEVICES",frozenset({another})):
+            with closing(self.connect()) as db:
+                db.execute("""INSERT INTO nexo_remote_agents
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (another,another_instance,"root","Linux","/bin/sh",
+                     5678,int(time.time()),int(time.time())))
+            first=root_sessions.require(DEVICE,INSTANCE)
+            second=root_sessions.require(another,another_instance)
+            self.assertEqual(first["status"],"owner_passkey_required")
+            self.assertEqual(second["status"],"owner_passkey_required")
+            self.assertNotEqual(first["request_id"],second["request_id"])
+            with closing(self.connect()) as db:
+                self.assertEqual({r["device_id"] for r in root_sessions.pending(db)},
+                                 {DEVICE,another})
+                root_sessions.init(db)
+                db.execute("""INSERT INTO nexo_root_leases
+                    (device_id,instance_id,expires,revoked,request_id)
+                    VALUES(?,?,?,?,?)""",
+                    (DEVICE,INSTANCE,int(time.time())+300,0,first["request_id"]))
+                self.assertTrue(root_sessions.valid(db,DEVICE,INSTANCE))
+                self.assertFalse(root_sessions.valid(db,another,another_instance))
+                self.assertTrue(root_sessions.revoke(db,another)["revoked"])
+                self.assertTrue(root_sessions.valid(db,DEVICE,INSTANCE))
+                self.assertFalse(root_sessions.valid(db,another,another_instance))
+                self.assertTrue(root_sessions.revoke(db,DEVICE)["revoked"])
+                self.assertFalse(root_sessions.valid(db,DEVICE,INSTANCE))
+
+    def test_unknown_root_stays_blocked_when_two_devices_are_configured(self):
+        unknown=str(uuid.uuid4())
+        with patch.object(root_sessions,"EXTRA_ROOT_DEVICES",
+                          frozenset({str(uuid.uuid4())})),patch.object(
+                          terminal_jobs,"ENABLED",True),patch.object(
+                          terminal_jobs,"connection",self.connect),patch.object(
+                          terminal_jobs,"_pick",lambda device_id="":(unknown,INSTANCE)):
+            with closing(self.connect()) as db:
+                db.execute("""INSERT INTO nexo_remote_agents VALUES(?,?,?,?,?,?,?,?)""",
+                    (unknown,INSTANCE,"root","Linux","/bin/sh",5678,
+                     int(time.time()),int(time.time())))
+            response=terminal_jobs.queue_and_wait("start",unknown)
+        self.assertIn("bloqueado",response.get("error",""))
 
     def test_owner_proof_grants_only_this_instance_and_prevents_replay(self):
         req=root_sessions.require(DEVICE,INSTANCE)
