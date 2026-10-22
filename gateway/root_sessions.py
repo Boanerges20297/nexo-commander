@@ -26,8 +26,31 @@ AUTH_SECONDS=90
 ROOT_DEVICE=os.environ.get("NEXO_ROOT_REMOTE_DEVICE_ID", "")
 
 
+def _extra_root_devices():
+    """Additional, separately enrolled root identities; reject malformed IDs."""
+    devices=set()
+    for raw in os.environ.get("NEXO_ROOT_REMOTE_EXTRA_DEVICE_IDS", "").split(","):
+        value=raw.strip().lower()
+        try:
+            if value and str(uuid.UUID(value)) == value:
+                devices.add(value)
+        except ValueError:
+            continue
+    return frozenset(devices)
+
+
+EXTRA_ROOT_DEVICES=_extra_root_devices()
+
+
+def configured_devices():
+    """Explicit allowlist, preserving the canonical BTA root device."""
+    return tuple(dict.fromkeys(
+        ([ROOT_DEVICE] if ROOT_DEVICE else []) + sorted(EXTRA_ROOT_DEVICES)))
+
+
+
 def enabled_device(device_id):
-    return (bool(ROOT_DEVICE) and device_id == ROOT_DEVICE)
+    return bool(device_id and device_id in configured_devices())
 
 
 def init(db):
@@ -107,15 +130,14 @@ def require(device_id,instance_id):
 
 def pending(db):
     init(db)
-    if not ROOT_DEVICE:return []
+    if not configured_devices():return []
     now=int(time.time())
     rows=db.execute("""SELECT request_id,device_id,instance_id,expires
         FROM nexo_root_requests WHERE state='pending' AND expires>?
-        AND device_id=? ORDER BY created DESC LIMIT 5""",
-        (now,ROOT_DEVICE)).fetchall()
+        ORDER BY created DESC LIMIT 50""",(now,)).fetchall()
     return [{"request_id":r[0],"device_id":r[1],
              "instance_id":r[2],"expires":r[3]} for r in rows
-             if _resident_instance(db,r[1])==r[2]]
+             if enabled_device(r[1]) and _resident_instance(db,r[1])==r[2]]
 
 
 def begin(db,session_hash,request_id):
