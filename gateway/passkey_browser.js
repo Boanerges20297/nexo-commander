@@ -334,10 +334,13 @@ document.querySelectorAll("[data-root-request]").forEach(button => {
     }
   });
 });
-document.getElementById("revoke-root")?.addEventListener("click",async ()=>{
-  const target=document.getElementById("root-result");
-  try {
-    const r=await api({action:"revoke_root"});
-    report(target,r.revoked?"Acesso root revogado.":"Revogação não confirmada.","success");
-  }catch(err){report(target,explain(err),"error");}
+document.querySelectorAll("[data-root-revoke]").forEach(button => {
+  button.addEventListener("click", async () => {
+    const target=document.getElementById("root-result");
+    try {
+      const r=await api({action:"revoke_root",
+                         device_id:button.dataset.rootRevoke});
+      report(target,r.revoked?"Acesso root revogado nesta máquina.":"Revogação não confirmada.","success");
+    }catch(err){report(target,explain(err),"error");}
+  });
 });
