@@ -10,7 +10,7 @@ import sqlite3
 import time
 
 READ_ONLY = frozenset({"list_dir", "read_text", "search_files"})
-MUTATING = frozenset({"write_text", "patch_text", "run_process", "terminal_critical", "docker_critical"})
+MUTATING = frozenset({"write_text", "patch_text", "run_process", "terminal_critical", "terminal_capacity", "docker_critical"})
 DESTRUCTIVE = frozenset({"delete", "remove_volume", "drop_database", "firewall_change", "reboot"})
 
 def init(db):
