@@ -102,6 +102,22 @@ class PlatformApprovalScope(unittest.TestCase):
             self.assertEqual(db.execute(
                 "SELECT count(*) FROM nexo_portal_requests").fetchone()[0],0)
 
+    def test_capacity_renewal_is_owner_approved_even_on_windows(self):
+        first = approval_portal.queue_request(
+            device_id=self.windows, task_id="session-batch-00001",
+            description="Renew four NEXO terminals without closing work",
+            operations=["terminal_capacity"], valid_minutes=5)
+        self.assertEqual(first.get("status"), "pending", first)
+        second = approval_portal.queue_request(
+            device_id=self.windows, task_id="session-batch-00001",
+            description="Same renewal request", operations=["terminal_capacity"],
+            valid_minutes=5)
+        self.assertEqual(second["request_id"], first["request_id"])
+        with file_jobs.db_open() as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM nexo_portal_requests "
+                "WHERE task_id='session-batch-00001'").fetchone()[0], 1)
+
     def test_portal_still_offers_linux_approval(self):
         result=approval_portal.queue_request(
             device_id=self.linux,task_id="linux-still-secured",
