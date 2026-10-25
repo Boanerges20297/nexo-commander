@@ -285,10 +285,12 @@ class SessionManager:
                         "active_sessions": len(self.sessions),
                         "session_limit": self.quota_limit,
                     }
+                renewed = True
+            # Do not consume a quota generation if the shell fails to spawn.
+            session = TerminalSession(expires_at=expires_at)
+            if renewed:
                 self.quota_generation += 1
                 self.quota_limit += MAX_SESSIONS
-                renewed = True
-            session = TerminalSession(expires_at=expires_at)
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
                     "pid": session.proc.pid, "running": True,
