@@ -22,6 +22,9 @@ _CRITICAL = (
     r"(?i)(?:^|[;&|]\s*)(?:chmod|chown|chgrp|setfacl|takeown|icacls)\b",
     r"(?i)(?:^|[;&|]\s*)(?:iptables|nft|ufw|firewall-cmd|netsh)\b",
     r"(?i)\bsystemctl\s+(?:start|stop|restart|enable|disable|mask|unmask)\b",
+    # Starting a long-lived development HTTP service needs one-use owner approval.
+    r"(?i)\bmanage\.py\s+runserver\b",
+    r"(?i)(?:^|[;&|]\s*)Start-Process\b",
     r"(?i)\bdocker\s+(?:stop|restart|kill|rm|rmi|network\s+rm|compose\s+down)\b",
     # Compose up changes running services and must never bypass one-use approval.
     r"(?i)\b(?:docker|podman)\s+compose\b[^\n]*\b(?:up|create|start|stop|restart|run|build|pull|push)\b",
