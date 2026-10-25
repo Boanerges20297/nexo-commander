@@ -249,6 +249,9 @@ class TerminalSession:
 class SessionManager:
     def __init__(self):
         self.sessions = {}
+        # Renewed in owner-approved batches; existing shells are never evicted.
+        self.quota_generation = 0
+        self.quota_limit = MAX_SESSIONS
 
     def cleanup(self):
         now = time.monotonic()
@@ -264,8 +267,22 @@ class SessionManager:
         action = job.get("action")
         sid = job.get("session_id", "")
         if action == "start":
-            if len(self.sessions) >= MAX_SESSIONS:
-                return {"error": "Limite de sessões atingido"}
+            renewed = False
+            if len(self.sessions) >= self.quota_limit:
+                # Only the gateway can attach this field to an owner-approved
+                # start job. Old approvals cannot extend the next generation.
+                requested = job.get("capacity_renewal_generation")
+                if type(requested) is not int or requested != self.quota_generation:
+                    return {
+                        "error": "Limite de sessões atingido",
+                        "status": "capacity_exhausted",
+                        "generation": self.quota_generation,
+                        "active_sessions": len(self.sessions),
+                        "session_limit": self.quota_limit,
+                    }
+                self.quota_generation += 1
+                self.quota_limit += MAX_SESSIONS
+                renewed = True
             expires_at=job.get("expires_at")
             if expires_at is not None:
                 if (type(expires_at) is not int or
@@ -274,7 +291,10 @@ class SessionManager:
             session = TerminalSession(expires_at=expires_at)
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
-                    "pid": session.proc.pid, "running": True}
+                    "pid": session.proc.pid, "running": True,
+                    "capacity_renewed": renewed,
+                    "generation": self.quota_generation,
+                    "session_limit": self.quota_limit}
         if action in ("docker_query", "docker_mutate"):
             if os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0:
                 return {"error": "Docker broker requires the enrolled Linux root service"}
