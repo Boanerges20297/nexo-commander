@@ -20,6 +20,19 @@ class QaTerminalApprovalTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(terminal_policy.classify(command)["risk"],"critical")
+    def test_git_worktree_flags_do_not_bypass_owner_approval(self):
+        commands = (
+            ("git -C $r commit -m 'validacao'","critical"),
+            ("git -C $r push -u origin feat/qa-server-approval","critical"),
+            ("git -C 'C:\\Program Files\\Repo' merge main","critical"),
+            ("git -C $r reset --hard HEAD","destructive"),
+            ("git -C $r push --force origin main","destructive"),
+            ("git -C $r status --short","normal"),
+        )
+        for command, expected in commands:
+            with self.subTest(command=command):
+                self.assertEqual(terminal_policy.classify(command)["risk"],expected)
+
     def test_diagnostics_remain_normal(self):
         for command in (
             "python manage.py check --settings=config.settings.test",

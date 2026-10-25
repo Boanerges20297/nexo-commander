@@ -15,6 +15,8 @@
 - Nunca mudar a diagnostica allowlist para permitir shells, `-c` ou `runserver`. Nao contornar bloqueio adicional da plataforma.
 ## Evidencia
 - No STI, `python -m unittest discover -s tests -p test_terminal_policy.py -q`: 11 testes OK.
-- `python -m unittest discover -s tests -p test_qa_terminal_approval.py -q`: 3 testes OK.
+- `python -m unittest discover -s tests -p test_qa_terminal_approval.py -q`: 4 testes OK.
 - Su├¡te multiplataforma: 232 testes, 60 erros sob Windows (faltam `webauthn`, arquivos temporarios bloqueados). **Nao homologada integralmente.**
 - Qualquer ativacao ainda precisa de autorizacao humana do portal e validacao de saude do Gateway sem regressao.
+## Correcao adicional do classificador Git
+O classificador antigo nao detectava comandos Git mutantes usando as opcoes globais de diretorio (`git -C`). Corrigido neste branch para exigir aprovacao tambem para commit, push, reset e force push com essas opcoes. Testes de regressao incluidos.

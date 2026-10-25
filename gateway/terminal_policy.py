@@ -12,7 +12,7 @@ _DESTRUCTIVE = (
     r"(?i)(?:^|[;&|]\s*)(?:shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\b",
     r"(?i)\bdocker\s+(?:system\s+prune|volume\s+rm|rm\s+-f)\b",
     r"(?i)\bdocker\s+compose\b[^\n]*\bdown\b[^\n]*(?:-v|--volumes)",
-    r"(?i)\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f|push\b[^\n]*--force|branch\s+-D)\b",
+    r"(?i)\bgit\s+(?:(?:-C|--git-dir|--work-tree)\s+(?:\x22[^\x22]+\x22|\x27[^\x27]+\x27|\S+)\s+){0,3}(?:reset\s+--hard|clean\s+-[a-z]*f|push\b[^\n]*--force|branch\s+-D)\b",
     r"(?i)(?:^|[;&|]\s*)(?:Remove-Item|del|erase|rmdir|rd)\b[^\n]*(?:-Recurse|-Force|/s|/q)",
     r"(?i)(?<![\w-])(?:rm|Remove-Item|del|erase|rmdir|rd)\b",
 )
@@ -29,7 +29,7 @@ _CRITICAL = (
     # Compose up changes running services and must never bypass one-use approval.
     r"(?i)\b(?:docker|podman)\s+compose\b[^\n]*\b(?:up|create|start|stop|restart|run|build|pull|push)\b",
     r"(?i)\bdocker\s+(?:tag|image\s+tag)\b",
-    r"(?i)\bgit\s+(?:push|rebase|merge|cherry-pick|commit|tag\s+-d)\b",
+    r"(?i)\bgit\s+(?:(?:-C|--git-dir|--work-tree)\s+(?:\x22[^\x22]+\x22|\x27[^\x27]+\x27|\S+)\s+){0,3}(?:push|rebase|merge|cherry-pick|commit|tag\s+-d)\b",
     r"(?i)(?:^|[;&|]\s*)(?:reg|sc|runas|bcdedit|Set-LocalUser|New-LocalUser|Remove-LocalUser)\b",
     r"(?i)\b(?:Stop-Service|Restart-Service|Set-Service|New-Service|Remove-Service|Set-ExecutionPolicy|Set-NetFirewallProfile|New-NetFirewallRule|Remove-NetFirewallRule|Enable-NetFirewallRule|Disable-NetFirewallRule)\b",
     r"(?i)(?:^|[;&|]\s*)(?:mount|umount)\b",
