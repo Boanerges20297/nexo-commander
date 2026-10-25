@@ -55,6 +55,38 @@ class PersistentTerminal(unittest.TestCase):
         output=self.read_until(sid,marker)
         self.assertIn(marker,output)
 
+    def test_capacity_is_renewed_in_one_batch_without_closing_work(self):
+        sessions = [
+            self.manager.handle({"action": "start"})["session_id"]
+            for _ in range(nexo_remote_agent.MAX_SESSIONS)
+        ]
+        refused = self.manager.handle({"action": "start"})
+        self.assertEqual(refused["status"], "capacity_exhausted")
+        self.assertEqual(refused["generation"], 0)
+        self.assertEqual(refused["active_sessions"], nexo_remote_agent.MAX_SESSIONS)
+        self.assertEqual(len(self.manager.sessions), nexo_remote_agent.MAX_SESSIONS)
+
+        approved = self.manager.handle({
+            "action": "start", "capacity_renewal_generation": 0})
+        self.assertTrue(approved["running"])
+        self.assertTrue(approved["capacity_renewed"])
+        self.assertEqual(approved["generation"], 1)
+        self.assertEqual(approved["session_limit"], nexo_remote_agent.MAX_SESSIONS * 2)
+        self.assertTrue(all(
+            self.manager.sessions[sid].proc.poll() is None for sid in sessions))
+        # Reusing the old grant does not authorize the next capacity renewal.
+        while len(self.manager.sessions) < nexo_remote_agent.MAX_SESSIONS * 2:
+            result = self.manager.handle({"action": "start"})
+            self.assertTrue(result["running"], result)
+        again = self.manager.handle({
+            "action": "start", "capacity_renewal_generation": 0})
+        self.assertEqual(again["status"], "capacity_exhausted")
+        self.assertEqual(again["generation"], 1)
+        second = self.manager.handle({
+            "action": "start", "capacity_renewal_generation": 1})
+        self.assertTrue(second["capacity_renewed"])
+        self.assertEqual(second["session_limit"], nexo_remote_agent.MAX_SESSIONS * 3)
+
     def test_close_removes_session(self):
         started=self.manager.handle({"action":"start"})
         sid=started["session_id"]
