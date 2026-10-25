@@ -5,6 +5,7 @@ Shells inherit that identity. The Gateway never elevates privileges and never
 stores a reusable administrator credential.
 """
 from contextlib import closing
+import hashlib
 import hmac
 import json
 import os
@@ -20,6 +21,15 @@ MAX_RESULT_BYTES = 64_000
 WAIT_SECONDS = 8
 AGENT_STALE_SECONDS = 12
 JOB_STALE_SECONDS = 20
+CAPACITY_BATCH = 4
+
+
+def _capacity_task(device, instance, generation):
+    digest = hashlib.sha256(
+        (device + ":" + instance + ":" + str(generation)).encode("ascii")
+    ).hexdigest()
+    return "terminal-capacity-" + digest[:40]
+
 
 
 def init(db):
@@ -43,6 +53,13 @@ def init(db):
         created INTEGER NOT NULL,
         result TEXT,
         completed INTEGER
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nexo_terminal_capacity (
+        device_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        PRIMARY KEY(device_id,instance_id)
     )""")
 
 
@@ -202,6 +219,24 @@ def queue_and_wait(action, device_id="", **kwargs):
         if action=="start":
             payload["expires_at"]=lease_expiry(device,instance)
 
+    # Grant one new batch only for the generation and resident agent
+    # explicitly approved by the owner. Never close existing shells.
+    quota_task = ""
+    if action == "start":
+        from task_approvals import exact_task_approved
+        with closing(connection()) as quota_db:
+            init(quota_db)
+            quota_row = quota_db.execute("""SELECT generation FROM nexo_terminal_capacity
+                WHERE device_id=? AND instance_id=?""",
+                (device,instance)).fetchone()
+            if quota_row:
+                candidate = _capacity_task(device,instance,quota_row[0])
+                if exact_task_approved(
+                        quota_db,device_id=device,task_id=candidate,
+                        operation="terminal_capacity"):
+                    payload["capacity_renewal_generation"] = quota_row[0]
+                    quota_task = candidate
+
     decision=None
     approval_task=""
     if action=="input":
@@ -306,6 +341,50 @@ def queue_and_wait(action, device_id="", **kwargs):
                 if decision:
                     result.setdefault("risk",decision["risk"])
                     result.setdefault("command_sha256",decision["command_sha256"])
+                if action == "start" and result.get("status") == "capacity_exhausted":
+                    generation = result.get("generation")
+                    if type(generation) is not int or not 0 <= generation <= 1000000:
+                        return {"error": "Resposta de cota do agente invalida"}
+                    with closing(connection()) as quota_db:
+                        init(quota_db)
+                        quota_db.execute("""INSERT INTO nexo_terminal_capacity
+                            (device_id,instance_id,generation,updated) VALUES(?,?,?,?)
+                            ON CONFLICT(device_id,instance_id) DO UPDATE SET
+                            generation=excluded.generation, updated=excluded.updated""",
+                            (device,instance,generation,int(time.time())))
+                    from approval_portal import queue_request
+                    request = queue_request(
+                        device_id=device,
+                        task_id=_capacity_task(device,instance,generation),
+                        description=("Renovar mais " + str(CAPACITY_BATCH) +
+                                     " terminais NEXO neste dispositivo; "
+                                     "nao fecha sessoes nem eleva privilegios."),
+                        operations=["terminal_capacity"],valid_minutes=5)
+                    if request.get("error"):
+                        return request
+                    return {
+                        "status":"approval_required",
+                        "request_id":request["request_id"],
+                        "owner_url":request["owner_url"],
+                        "active_sessions":result.get("active_sessions"),
+                        "session_limit":result.get("session_limit"),
+                        "note":"Uma autorizacao por lote; aprove e repita start_terminal.",
+                    }
+                if action == "start" and result.get("capacity_renewed") is True:
+                    if not quota_task or type(result.get("generation")) is not int:
+                        return {"error":"Renovacao sem concessao valida"}
+                    from task_approvals import revoke_task
+                    from terminal_audit import append as audit_append
+                    with closing(connection()) as quota_db:
+                        quota_db.execute("BEGIN IMMEDIATE")
+                        revoke_task(quota_db,device_id=device,task_id=quota_task)
+                        audit_append(
+                            quota_db,event="approval_consumed",
+                            device_id=device,instance_id=instance,
+                            session_id=result["session_id"],risk="normal",
+                            command_sha256=hashlib.sha256(quota_task.encode()).hexdigest(),
+                            command_redacted="[owner approved +4 terminal sessions]")
+                        quota_db.execute("COMMIT")
                 return result
         time.sleep(0.15)
 
