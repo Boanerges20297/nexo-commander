@@ -267,6 +267,11 @@ class SessionManager:
         action = job.get("action")
         sid = job.get("session_id", "")
         if action == "start":
+            expires_at = job.get("expires_at")
+            if expires_at is not None:
+                if (type(expires_at) is not int or
+                    not time.time() < expires_at <= time.time() + 901):
+                    return {"error": "Invalid privileged lease expiry"}
             renewed = False
             if len(self.sessions) >= self.quota_limit:
                 # Only the gateway can attach this field to an owner-approved
@@ -283,11 +288,6 @@ class SessionManager:
                 self.quota_generation += 1
                 self.quota_limit += MAX_SESSIONS
                 renewed = True
-            expires_at=job.get("expires_at")
-            if expires_at is not None:
-                if (type(expires_at) is not int or
-                    not time.time()<expires_at<=time.time()+901):
-                    return {"error":"Invalid privileged lease expiry"}
             session = TerminalSession(expires_at=expires_at)
             self.sessions[session.id] = session
             return {"session_id": session.id, "shell": session.shell,
