@@ -176,6 +176,77 @@ class TerminalQueue(unittest.TestCase):
         self.assertNotIn("private-session-marker", str(rejected))
 
 
+    def test_one_owner_approval_renews_only_one_session_batch(self):
+        delivered = []
+
+        def run_remote(reply):
+            def worker():
+                deadline = time.time() + 3
+                while time.time() < deadline:
+                    job = terminal_jobs.claim(self.device, self.secret, self.instance)
+                    if job:
+                        delivered.append(job)
+                        terminal_jobs.complete(
+                            self.device, self.secret, self.instance, job["job_id"], reply)
+                        return
+                    time.sleep(.02)
+                self.fail("agent never received start request")
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            result = terminal_jobs.queue_and_wait("start", self.device)
+            thread.join(timeout=4)
+            self.assertFalse(thread.is_alive())
+            return result
+
+        exhausted = {
+            "error": "Limite de sessões atingido",
+            "status": "capacity_exhausted",
+            "generation": 0,
+            "active_sessions": 4,
+            "session_limit": 4,
+        }
+        first = run_remote(exhausted)
+        self.assertEqual(first["status"], "approval_required", first)
+        self.assertEqual(first["active_sessions"], 4)
+        self.assertNotIn("capacity_renewal_generation", delivered[-1])
+        # Retrying a full quota returns the same pending owner request.
+        second = run_remote(exhausted)
+        self.assertEqual(second["request_id"], first["request_id"])
+        self.assertNotIn("capacity_renewal_generation", delivered[-1])
+
+        task = terminal_jobs._capacity_task(self.device, self.instance, 0)
+        with closing(device_registry.connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            task_approvals.issue(
+                db, owner_verified=True, device_id=self.device, task_id=task,
+                operations=["terminal_capacity"], ttl_seconds=300)
+            db.execute("COMMIT")
+
+        created = str(uuid.uuid4())
+        renewed = run_remote({
+            "session_id": created, "running": True, "capacity_renewed": True,
+            "generation": 1, "session_limit": 8,
+        })
+        self.assertTrue(renewed["running"], renewed)
+        self.assertEqual(delivered[-1]["capacity_renewal_generation"], 0)
+        with closing(device_registry.connection()) as db:
+            self.assertFalse(task_approvals.exact_task_approved(
+                db, device_id=self.device, task_id=task,
+                operation="terminal_capacity"))
+            self.assertTrue(terminal_audit.verify(db)["ok"])
+            self.assertTrue(any(
+                event["event"] == "approval_consumed"
+                for event in terminal_audit.recent(db, limit=10)))
+
+        # Exhausting the newly approved batch requires another owner request.
+        next_generation = dict(exhausted, generation=1,
+                               active_sessions=8, session_limit=8)
+        fresh = run_remote(next_generation)
+        self.assertEqual(fresh["status"], "approval_required")
+        self.assertNotEqual(fresh["request_id"], first["request_id"])
+        self.assertNotIn("capacity_renewal_generation", delivered[-1])
+
     def test_disabled_fails_closed(self):
         terminal_jobs.ENABLED=False
         result=terminal_jobs.queue_and_wait("start",self.device)
