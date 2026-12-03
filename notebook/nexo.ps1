@@ -13,6 +13,7 @@ $remoteLog=Join-Path $homeDir 'remote.log'
 $remoteTask='NEXORemote'
 $watchdogTask='NEXORemoteWatchdog'
 $remoteHealth=Join-Path $homeDir 'remote.health.json'
+$remoteRuntime=Join-Path $homeDir 'remote.runtime.json'
 $remoteWatchdogCooldown=Join-Path $homeDir 'remote-watchdog-last-restart.txt'
 $remoteEndpoint='http://10.8.0.1:18767'
 $auditUrl='https://nexo.neuro-diagnosis.tech/approve/audit'
@@ -53,6 +54,16 @@ function RemoteHealthAgeSeconds {
         return [math]::Max(0,([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-$stamp))
     } catch { return $null }
 }
+function RemoteRuntimeInfo($found) {
+    if (-not (Test-Path -LiteralPath $remoteRuntime)) { return $null }
+    try {
+        $state=Get-Content -LiteralPath $remoteRuntime -Raw -Encoding UTF8 | ConvertFrom-Json
+        $matched=@($found | Where-Object { $_.ProcessId -eq $state.pid })
+        $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$state.updated_utc
+        if (-not $matched.Count -or $age -lt 0) { return $null }
+        return [pscustomobject]@{Age=$age;Heartbeat=$state.heartbeat_state;Phase=$state.executor_phase}
+    } catch { return $null }
+}
 function WireGuardDiagnostic {
     # Diagnostic only. Do not create, disable or mutate any VPN adapter.
     $adapters=@(Get-NetAdapter -ErrorAction SilentlyContinue |
@@ -65,35 +76,36 @@ function WireGuardDiagnostic {
         Write-Host ('WireGuard: '+$adapter.Name+' ['+$adapter.Status+'] IP='+$(if ($ips.Count) { $ips -join ',' } else { 'sem 10.8.0.x' }))
     }
 }
+function RemoteTaskDisabled($task) {
+    return ($task.State -eq 'Disabled' -or $task.Settings.Enabled -eq $false)
+}
 function RemoteEnsure {
-    if (-not (RemoteTaskInfo)) { Write-Host 'Remote nao instalado. Use nexo remote install.'; return }
+    $task=RemoteTaskInfo
+    if (-not $task) { Write-Host 'Remote nao instalado. Use nexo remote install.'; return }
+    if (RemoteTaskDisabled $task) { Write-Host 'Remote pausado pelo proprietario.'; return }
     $found=@(RemoteRunning)
-    if (-not $found.Count) {
-        Write-Warning 'Processo NEXO Remote ausente; reiniciando a tarefa residente.'
-        StartRemoteService
+    if ($found.Count) {
+        $age=RemoteHealthAgeSeconds
+        if ($null -ne $age -and $age -lt 150) { return }
+        if (-not (VpnAvailable)) {
+            Write-Warning 'Remote vivo; rede/Gateway indisponivel. Reconexao em andamento.'
+        } else {
+            Write-Warning 'Remote vivo; heartbeat atrasado. Estado degradado; diagnostique antes de reiniciar.'
+        }
+        # TCP reachability cannot prove that a live process is hung.
+        # Never terminate live sessions automatically on a stale heartbeat.
         return
     }
-    $age=RemoteHealthAgeSeconds
-    if ($null -ne $age -and $age -lt 150) { return }
-    if (-not (VpnAvailable)) {
-        # Keep the existing process retrying while WireGuard is offline.
-        # Repeated restarts would be destructive and cannot repair VPN.
-        return
-    }
-    $young=@($found | Where-Object {
-        $_.CreationDate -and
-        (([DateTime]::UtcNow)-([datetime]$_.CreationDate).ToUniversalTime()).TotalSeconds -lt 180
-    })
-    if ($young.Count) { return }
-    # Prevent repeated churn if the server is reachable but credentials or
-    # the application endpoint itself reject requests. At most once per 15 min.
+    if ($task.State -eq 'Running' -or $task.State -eq 'Queued') { return }
+    # Only recover an absent process on an enabled resident task.
     if (Test-Path -LiteralPath $remoteWatchdogCooldown) {
         $elapsed=([DateTime]::UtcNow - (Get-Item -LiteralPath $remoteWatchdogCooldown).LastWriteTimeUtc).TotalSeconds
         if ($elapsed -lt 900) { return }
     }
-    Write-Warning 'Gateway acessivel, mas sem heartbeat recente. Recuperando apenas NEXO Remote.'
+    $task=RemoteTaskInfo
+    if (-not $task -or (RemoteTaskDisabled $task)) { return }
     Set-Content -LiteralPath $remoteWatchdogCooldown -Value 'attempted' -Encoding ASCII
-    StopRemoteService
+    Write-Warning 'Processo Remote ausente; recuperando tarefa habilitada.'
     StartRemoteService
 }
 function InstallRemoteWatchdog {
@@ -204,6 +216,8 @@ function StopAgent {
     Write-Host 'NEXO parado.'
 }
 function InstallRemoteTask {
+    $previous=RemoteTaskInfo
+    $paused=($previous -and (RemoteTaskDisabled $previous))
     if (-not (Test-Path $remote)) { Fail 'NEXO Remote ausente. Execute nexo update.' }
     if (-not (Test-Path $config)) { Fail 'Dispositivo ainda nao cadastrado.' }
     $w=PythonWindow
@@ -213,13 +227,22 @@ function InstallRemoteTask {
     $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity
     $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    if ($paused) { $settings.Enabled=$false }
     Register-ScheduledTask -TaskName $remoteTask -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     InstallRemoteWatchdog
     Write-Host ('NEXO Remote instalado com watchdog de 1 minuto para '+$identity+'.')
 }
-function StartRemoteService {
-    if (-not (RemoteTaskInfo)) { Fail 'Remote nao instalado. Use: nexo remote install' }
+function StartRemoteService([switch]$Resume) {
+    $task=RemoteTaskInfo
+    if (-not $task) { Fail 'Remote nao instalado. Use: nexo remote install' }
+    if (RemoteTaskDisabled $task) {
+        if (-not $Resume) { Write-Host 'Remote pausado pelo proprietario.'; return }
+        Enable-ScheduledTask -TaskName $remoteTask | Out-Null
+    }
+    if (@(RemoteRunning).Count) { Write-Host 'Remote ja ativo.'; return }
     if (-not (VpnAvailable)) { Write-Warning 'VPN/Gateway inacessivel; o Remote tentara reconectar.' }
+    $task=RemoteTaskInfo
+    if (-not $task -or (RemoteTaskDisabled $task)) { Write-Host 'Remote pausado ou indisponivel.'; return }
     Start-ScheduledTask -TaskName $remoteTask
     Start-Sleep -Seconds 2
     $found=@(RemoteRunning)
@@ -228,10 +251,17 @@ function StartRemoteService {
 }
 function StopRemoteService {
     $task=RemoteTaskInfo
-    if ($task) { Stop-ScheduledTask -TaskName $remoteTask -ErrorAction SilentlyContinue }
+    if ($task) {
+        # Persist owner intent BEFORE stopping the process. A failed disable
+        # must not be treated as a successful pause.
+        Disable-ScheduledTask -TaskName $remoteTask | Out-Null
+        Stop-ScheduledTask -TaskName $remoteTask -ErrorAction SilentlyContinue
+    }
     Start-Sleep -Milliseconds 500
     $found=@(RemoteRunning)
     foreach ($p in $found) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    $remaining=@(RemoteRunning)
+    if ($remaining.Count) { Fail 'Remote pausado, mas processo ainda ativo. Verifique manualmente.' }
     Write-Host 'NEXO Remote parado.'
 }
 function RemoveRemoteTask {
@@ -248,6 +278,7 @@ function RemoteStatus {
     if ($task) {
         Write-Host 'Instalado:    sim'
         Write-Host ('Tarefa:       '+$task.State)
+        Write-Host ('Intencao:     '+$(if (RemoteTaskDisabled $task) { 'pausado pelo proprietario' } else { 'habilitado' }))
         Write-Host ('Usuario:      '+$task.Principal.UserId)
         Write-Host ('Elevacao:     '+$task.Principal.RunLevel)
     } else {
@@ -255,6 +286,12 @@ function RemoteStatus {
     }
     Write-Host ('Processo:     '+$(if ($found.Count) { 'ativo PID '+(($found | Select-Object -ExpandProperty ProcessId) -join ',') } else { 'parado' }))
     Write-Host ('Log:          '+$remoteLog)
+    $runtime=RemoteRuntimeInfo $found
+    if ($runtime) {
+        Write-Host ('Heartbeat:    '+$runtime.Heartbeat)
+        Write-Host ('Executor:     '+$runtime.Phase)
+        Write-Host ('Diagnostico:  '+$(if ($runtime.Age -ge 150) { 'marcador local atrasado; verificar manualmente' } else { "$($runtime.Age) segundos atras" }))
+    }
     $age=RemoteHealthAgeSeconds
     Write-Host ('Ultimo OK:    '+$(if ($null -eq $age) { 'ainda nao registrado' } else { "$age segundos atras" }))
     Write-Host ('Watchdog:     '+$(if (Get-ScheduledTask -TaskName $watchdogTask -ErrorAction SilentlyContinue) { 'instalado (a cada 1 min)' } else { 'nao instalado' }))
@@ -292,9 +329,9 @@ function ShowHelp([string]$topic='') {
         Write-Host 'nexo remote install    instala e inicia no login do Windows'
         Write-Host 'nexo remote status     mostra tarefa, usuario, processo e Gateway'
         Write-Host 'nexo remote start      inicia o agente residente'
-        Write-Host 'nexo remote stop       para somente o NEXO Remote'
+        Write-Host 'nexo remote stop       pausa o NEXO Remote ate inicio explicito'
         Write-Host 'nexo remote restart    reinicia o agente residente'
-        Write-Host 'nexo remote ensure     recupera processo ausente ou travado, sem alterar VPN'
+        Write-Host 'nexo remote ensure     recupera processo ausente se habilitado, sem alterar VPN'
         Write-Host 'nexo remote doctor     diagnostica tunel, gateway, processo e ultimo OK'
         Write-Host 'nexo remote logs       mostra as ultimas 50 linhas do log'
         Write-Host 'nexo remote audit      mostra a auditoria recente deste dispositivo'
@@ -325,10 +362,10 @@ function ShowHelp([string]$topic='') {
 function RemoteCommand {
     $sub=if ($ExtraArgs.Count) { $ExtraArgs[0].ToLowerInvariant() } else { 'help' }
     switch ($sub) {
-        'install' { InstallRemoteTask; StartRemoteService }
-        'start' { StartRemoteService }
+        'install' { InstallRemoteTask; StartRemoteService -Resume }
+        'start' { StartRemoteService -Resume }
         'stop' { StopRemoteService }
-        'restart' { StopRemoteService; StartRemoteService }
+        'restart' { StopRemoteService; StartRemoteService -Resume }
         'status' { RemoteStatus }
         'doctor' { WireGuardDiagnostic; RemoteStatus; RemoteLogs }
         'ensure' { RemoteEnsure }
@@ -379,7 +416,7 @@ try {
             AutoStart $true
             StartAgent
             InstallRemoteTask
-            StartRemoteService
+            StartRemoteService -Resume
             Write-Host 'Instalado. Abra novo terminal e use: nexo status'
         }
         'start' { StartAgent }
@@ -413,7 +450,12 @@ try {
             TestCode
             SetupLauncher
             if (@(Running).Count) { StopAgent; StartAgent }
-            if (RemoteTaskInfo) { InstallRemoteTask; StopRemoteService; StartRemoteService }
+            $remoteBefore=RemoteTaskInfo
+            if ($remoteBefore) {
+                $pausedBefore=RemoteTaskDisabled $remoteBefore
+                InstallRemoteTask
+                if (-not $pausedBefore) { StopRemoteService; StartRemoteService -Resume }
+            }
             Write-Host 'NEXO atualizado e validado.'
         }
         'update' {

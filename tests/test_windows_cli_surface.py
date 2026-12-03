@@ -39,8 +39,16 @@ class WindowsCliSurface(unittest.TestCase):
         self.assertNotIn("InstallRemoteTask", updater)
         self.assertIn("TestCode", post)
         self.assertIn("InstallRemoteTask", post)
-        self.assertIn("StopRemoteService; StartRemoteService", post)
+        self.assertIn("if (-not $pausedBefore) { StopRemoteService; StartRemoteService -Resume }", post)
 
+    def test_pause_persists_and_only_explicit_start_resumes(self):
+        stop=CLI.split("function StopRemoteService {",1)[1].split("function RemoveRemoteTask",1)[0]
+        start=CLI.split("function StartRemoteService(",1)[1].split("function StopRemoteService",1)[0]
+        install=CLI.split("function InstallRemoteTask {",1)[1].split("function StartRemoteService",1)[0]
+        self.assertLess(stop.index("Disable-ScheduledTask"),stop.index("Stop-ScheduledTask"))
+        self.assertLess(start.index("if (-not $Resume)"),start.index("Enable-ScheduledTask"))
+        self.assertIn("if ($paused) { $settings.Enabled=$false }",install)
+        self.assertIn("'start' { StartRemoteService -Resume }",CLI)
     def test_existing_agent_commands_remain(self):
         self.assertIn("'audit' { OpenAudit }",CLI)
         for command in (

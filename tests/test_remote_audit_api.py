@@ -1,4 +1,5 @@
 """Private device-scoped audit API tests for NEXO Remote."""
+from contextlib import closing
 from pathlib import Path
 import sys
 import tempfile
@@ -27,7 +28,7 @@ class RemoteAuditApiTests(unittest.TestCase):
         self.other_secret="b"*64
         self.assertTrue(device_registry.enroll_once(
             self.device,"one","windows",self.secret))
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             db.execute("""INSERT INTO devices
                 (device_id,hostname,platform,secret_hash,enrolled_at,revoked)
                 VALUES(?,?,?,?,?,0)""",
@@ -42,7 +43,7 @@ class RemoteAuditApiTests(unittest.TestCase):
 
     def _audit(self,device,command):
         item=terminal_policy.classify(command)
-        with device_registry.connection() as db:
+        with closing(device_registry.connection()) as db:
             db.execute("BEGIN IMMEDIATE")
             terminal_audit.append(
                 db,event="queued",device_id=device,
@@ -53,8 +54,7 @@ class RemoteAuditApiTests(unittest.TestCase):
             db.execute("COMMIT")
 
     def test_wrong_secret_is_rejected(self):
-        with patch.object(agent_api,"_inside_vpn",return_value=True):
-            client=TestClient(agent_api.app)
+        with patch.object(agent_api,"_inside_vpn",return_value=True), TestClient(agent_api.app) as client:
             response=client.get(
                 "/v1/remote/audit",
                 params={"device_id":self.device},
@@ -62,8 +62,7 @@ class RemoteAuditApiTests(unittest.TestCase):
         self.assertEqual(response.status_code,401)
 
     def test_device_sees_only_its_events(self):
-        with patch.object(agent_api,"_inside_vpn",return_value=True):
-            client=TestClient(agent_api.app)
+        with patch.object(agent_api,"_inside_vpn",return_value=True), TestClient(agent_api.app) as client:
             response=client.get(
                 "/v1/remote/audit",
                 params={"device_id":self.device,"limit":30},

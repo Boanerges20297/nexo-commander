@@ -158,6 +158,14 @@ async def send_terminal_input(session_id: str, data: str,
 
 
 @mcp.tool()
+async def get_terminal_result(device_id: str, job_id: str) -> dict[str, object]:
+    """Recover a pending ordinary terminal result without executing input again.
+    Requires the original device and job identifiers. Never exposes privileged
+    results; transient results expire after five minutes.
+    """
+    from terminal_jobs import get_terminal_result as lookup
+    return await asyncio.to_thread(lookup, device_id, job_id)
+@mcp.tool()
 async def resize_terminal(session_id: str, rows: int, cols: int,
                           device_id: str = "") -> dict[str, object]:
     """Resize a persistent terminal when the local platform supports PTY resize."""
